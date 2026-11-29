@@ -44,7 +44,7 @@ composer.addPass(bloom);
 composer.addPass(new OutputPass());
 // final display-space grade: a touch of saturation + contrast, and dithering against banding in the night sky
 const grade = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, uSat: { value: 1.14 }, uContrast: { value: 1.05 } },
+  uniforms: { tDiffuse: { value: null }, uSat: { value: 1.0 }, uContrast: { value: 1.06 } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
   fragmentShader: `uniform sampler2D tDiffuse; uniform float uSat, uContrast; varying vec2 vUv;
     void main(){ vec3 c = texture2D(tDiffuse, vUv).rgb; float l = dot(c, vec3(0.2126, 0.7152, 0.0722));

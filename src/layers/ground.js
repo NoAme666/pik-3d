@@ -179,17 +179,23 @@ export function buildGround(data, env, site) {
 
         // --- bare reclaimed land / scrub / dirt (also the fill between unclassified buildings)
         vec3 dirt = S(vec3(0.60, 0.53, 0.42)), dry = S(vec3(0.63, 0.61, 0.46)), scrub = S(vec3(0.37, 0.45, 0.27)), sandc = S(vec3(0.74, 0.69, 0.58));
-        // grass / weeds: patches with crisp, ragged edges and clumpy texture inside
-        float veg = smoothstep(0.50, 0.56, fbm(gp * 0.0062 + 1.3) + (n1 - 0.5) * 0.22 + (n2 - 0.5) * 0.10);
-        veg *= 0.75 + 0.25 * smoothstep(0.3, 0.7, mix(0.5, vnoise(gp * 0.9 + 4.0), lodF));
-        vec3 bare = mix(mix(sandc, dirt, smoothstep(0.30, 0.75, n3)), dry, smoothstep(0.38, 0.72, macro));
-        bare = mix(bare, scrub * (0.85 + 0.3 * n1), veg * 0.9);
+        // natural ground at three scales: ~80 m patches, ~10 m clumps, sub-metre grain (all smooth, no blocks)
+        float d1 = fbm(gp * 0.012 + 1.3);
+        float d2 = mix(0.5, fbm(gp * 0.09 + 5.0), lodM);
+        float d3 = mix(0.5, vnoise(gp * 0.7 + 2.0) * 0.5 + vnoise(gp * 2.3 + 8.0) * 0.5, lodF);
+        float vegF = d1 * 0.62 + d2 * 0.38 + (d3 - 0.5) * 0.10;
+        float veg = smoothstep(0.46, 0.60, vegF);
+        vec3 soil = mix(sandc, dirt, smoothstep(0.35, 0.70, n3));
+        soil = mix(soil, dry, smoothstep(0.40, 0.75, d2) * 0.5) * (0.86 + 0.24 * d3);
+        vec3 grassC = mix(S(vec3(0.42, 0.48, 0.28)), S(vec3(0.56, 0.56, 0.37)), smoothstep(0.30, 0.70, d2)); // green <-> dry grass
+        grassC *= 0.80 + 0.32 * d3;
+        grassC = mix(grassC, scrub * (0.85 + 0.25 * d3), smoothstep(0.62, 0.80, vegF) * 0.7);              // shrubs
+        vec3 bare = mix(soil, grassC, veg);
         float tq = abs(fract((dot(gp, vec2(0.83, 0.55)) + vnoise(gp * 0.012) * 70.0) / 19.0) - 0.5) * 19.0;
         bare *= 1.0 - 0.13 * lodF * aaLine(tq - 0.9, 0.5, fw) * step(0.6, vnoise(gp * 0.004 + 9.0)) * (1.0 - veg); // tyre tracks
-        bare *= 0.90 + 0.18 * n2;
 
         // --- urban hardstanding: concrete slabs, small garden patches between houses
-        vec3 pave = S(vec3(0.63, 0.62, 0.59)) * (0.90 + 0.14 * n2) * (0.94 + 0.1 * n1);
+        vec3 pave = S(vec3(0.56, 0.55, 0.52)) * (0.90 + 0.14 * n2) * (0.94 + 0.1 * n1);
         vec2 sg = abs(fract(gp / 3.0) - 0.5) * 3.0;
         pave *= 1.0 - 0.14 * lodF * (1.0 - smoothstep(0.0, 0.05 + fw * 0.6, min(sg.x, sg.y)));
         float yard = smoothstep(0.56, 0.74, vnoise(gp * 0.075 + 11.0)) * (1.0 - smoothstep(0.35, 0.8, site.r));
@@ -228,13 +234,13 @@ export function buildGround(data, env, site) {
           c = S(vec3(0.68, 0.68, 0.66)) * (0.92 + 0.1 * n2) * (1.0 - 0.2 * lodF * (1.0 - smoothstep(0.0, 0.08 + fw * 0.6, min(sl.x, sl.y))));
           c *= 1.0 - 0.15 * smoothstep(0.6, 0.85, vnoise(gp * 0.03));
         } else if (cls < 8.5) {     // parks / grass
-          c = mix(S(vec3(0.40, 0.53, 0.29)), S(vec3(0.50, 0.58, 0.33)), smoothstep(0.3, 0.7, n3)) * (0.88 + 0.2 * n1);
-          c = mix(c, S(vec3(0.56, 0.54, 0.42)), smoothstep(0.66, 0.8, vnoise(gp * 0.04 + 8.0)) * 0.5); // worn patches
+          c = mix(S(vec3(0.38, 0.47, 0.27)), S(vec3(0.48, 0.52, 0.32)), smoothstep(0.3, 0.7, d2)) * (0.84 + 0.28 * d3) * (0.92 + 0.12 * n1);
+          c = mix(c, S(vec3(0.56, 0.53, 0.42)) * (0.9 + 0.2 * d3), smoothstep(0.66, 0.8, vnoise(gp * 0.04 + 8.0)) * 0.45); // worn patches
         } else if (cls < 9.5) {     // golf rough
-          c = S(vec3(0.36, 0.50, 0.26)) * (0.85 + 0.25 * n1);
+          c = S(vec3(0.33, 0.42, 0.24)) * (0.84 + 0.24 * d2) * (0.9 + 0.2 * d3);
         } else if (cls < 10.5) {    // fairways / greens: mowing stripes
           float stripe = step(0.5, fract(dot(gp, vec2(0.6, 0.8)) / 16.0));
-          c = S(vec3(0.42, 0.62, 0.30)) * (0.95 + 0.08 * stripe * lodM) * (0.94 + 0.08 * n1);
+          c = S(vec3(0.38, 0.50, 0.27)) * (0.95 + 0.08 * stripe * lodM) * (0.94 + 0.1 * d3);
         } else if (cls < 12.5) {    // forest / mangrove canopy: clumped crowns with dark gaps
           vec2 cc = gp / 6.5 + vnoise(gp * 0.05) * 1.2; vec2 ci = floor(cc), cf = fract(cc) - 0.5;
           float crownSh = 1.0 - smoothstep(0.15, 0.55, length(cf - vec2(0.08, -0.08)));

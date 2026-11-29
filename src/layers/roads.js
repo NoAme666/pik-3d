@@ -8,7 +8,7 @@ import { NOISE } from '../glsl.js';
 import { buildRibbons, lineStarts } from './ribbons.js';
 import { ORDER } from './ground.js';
 
-const DAY = { 0: '#7d7f82', 1: '#76787c', 2: '#55585e', 3: '#585b61', 4: '#5c5f64', 5: '#64666a', 6: '#727272', 7: '#b3aa98', 20: '#47494e', 21: '#5f6166' };
+const DAY = { 0: '#7d7f82', 1: '#74767a', 2: '#45484d', 3: '#484b50', 4: '#4c4f54', 5: '#56585c', 6: '#727272', 7: '#b3aa98', 20: '#47494e', 21: '#5f6166' };
 // paint order: minor first, motorways last
 const PRIORITY = { 21: 0, 20: 1, 6: 2, 7: 3, 5: 4, 4: 5, 3: 6, 2: 7, 1: 8, 0: 9 };
 const WALK = { 2: 2.6, 3: 2.4, 4: 2.0, 5: 1.4 }; // pavement per side (m); motorways / service roads have none
@@ -47,7 +47,12 @@ const ROAD_COLOR = /* glsl */ `
   // dark wheel tracks and oil drip line in each lane
   float tracks = exp(-pow((within - lw * 0.27) / 0.35, 2.0)) + exp(-pow((within - lw * 0.73) / 0.35, 2.0));
   float drip = exp(-pow((within - lw * 0.5) / 0.30, 2.0));
-  asph *= 1.0 - (tracks * 0.07 + drip * 0.09) * lodM * (major + mid) * (1.0 - motor * 0.5);
+  // wheel paths polished lighter, oil drip line darker in the middle of each lane
+  asph *= 1.0 + (tracks * 0.10 - drip * 0.12) * lodM * (major + mid + minor * 0.5) * (1.0 - motor * 0.5);
+  // hairline cracks
+  float cn = vnoise(rp * vec2(0.22, 0.8) + rnd * 20.0);
+  float crack = aaLine(cn - 0.5, 0.015, fwidth(cn) * 0.8) * step(0.55, vnoise(rp * 0.05 + 3.0)) * (1.0 - motor);
+  asph *= 1.0 - 0.18 * crack * lodF;
 
   // ---- markings
   float dash = step(fract(along / 8.0 + rnd), 0.4);
@@ -124,7 +129,7 @@ const ROAD_EMISSIVE = /* glsl */ `
     float head = smoothstep(carLen - fwC - 0.01, carLen, cfr) * exp(-max(cfr - carLen, 0.0) * spacing / 6.5);
     float tail = max(1.0 - smoothstep(0.0, 0.05 + fwC, cfr), smoothstep(0.955, 1.0, cfr) * 0.5);
     float wide = 1.0 - smoothstep(carHalfW - 0.2, carHalfW + 0.3, lat);
-    e += has * wide * carLod * (vec3(1.0, 0.94, 0.82) * head * 2.4 + vec3(1.0, 0.05, 0.02) * tail * 1.8);
+    e += has * wide * carLod * (vec3(1.0, 0.94, 0.82) * head * 0.9 * (1.0 - smoothstep(0.4, 1.0, lat / carHalfW)) + vec3(1.0, 0.05, 0.02) * tail * 1.4);
     e += density * (1.0 - onWalk) * (1.0 - carLod) * vec3(1.0, 0.55, 0.32) * 0.16;
     // runway edge + centre lights, blue taxiway edges
     float dotLod = 1.0 - smoothstep(6.0, 22.0, fwA);
