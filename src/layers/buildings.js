@@ -98,6 +98,21 @@ export function buildBuildings(data, env, site) {
     for (let q = 0; q < t.length; q += 3) triFacing(base + t[q], base + t[q + 1], base + t[q + 2], 0, up, 0);
   };
 
+  /** a box projecting `out` metres from the wall segment a->b along its outward normal, from y0 to y1 */
+  const boxEdge = (ax, az, bx, bz, nX, nZ, out, y0, y1) => {
+    B.ensure(24, 36);
+    const ox = nX * out, oz = nZ * out, dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz) || 1, tx = dx / l, tz = dz / l;
+    wallQuad(ax + ox, az + oz, bx + ox, bz + oz, y0, y1, nX, nZ, 0, l, TRIM);
+    wallQuad(ax, az, ax + ox, az + oz, y0, y1, -tx, -tz, 0, out, TRIM);
+    wallQuad(bx, bz, bx + ox, bz + oz, y0, y1, tx, tz, 0, out, TRIM);
+    for (const up of [1, -1]) {
+      const yy = up > 0 ? y1 : y0;
+      const a = vert(ax, yy, az, 0, up, 0, 0, 0, TRIM, 0), b = vert(bx, yy, bz, 0, up, 0, 0, 0, TRIM, 0);
+      const c = vert(bx + ox, yy, bz + oz, 0, up, 0, 0, 0, TRIM, 0), d = vert(ax + ox, yy, az + oz, 0, up, 0, 0, 0, TRIM, 0);
+      triFacing(a, b, c, 0, up, 0); triFacing(a, c, d, 0, up, 0);
+    }
+  };
+
   let o = 0;
   const flatXY = [];
   for (let i = 0; i < N; i++) {
@@ -176,7 +191,10 @@ export function buildBuildings(data, env, site) {
       rise = Math.min(4.5, (W / 2 + 0.6) * pitch);
       hw = Math.max(3.0, hRaw - rise * 0.55);
     }
-    const s8 = seed & 255, k8 = Math.round((kind / 5) * 255), h8 = Math.min(255, Math.round(hw));
+    // tower variant, shared with the shader through the spare bits of the kind byte:
+    // 0 ribbon windows, 1 punched windows + accent piers, 2 apartments with balconies, 3 curtain wall, 4 curtain wall with fins
+    const tv = kind !== 2 ? 0 : r1 < 0.15 ? 0 : r1 < 0.33 ? 1 : r1 < 0.62 ? 2 : r1 < 0.82 ? 3 : 4;
+    const s8 = seed & 255, k8 = kind * 51 + tv * 4, h8 = Math.min(255, Math.round(hw));
     ab[0] = s8; ab[1] = k8; ab[2] = h8; ab[3] = (seed >> 8) & 255;
 
     // worst-case vertex budget for this building
@@ -192,6 +210,46 @@ export function buildBuildings(data, env, site) {
       u += el[j];
     }
     for (const [x, z] of P) { B.box.expandByPoint(_p.set(x, 0, z)); B.box.expandByPoint(_p.set(x, hw + rise + 1.2, z)); }
+
+    // ---- modelled facade elements (real geometry: they cast and catch shadows)
+    if (kind === 2) {
+      const fH = 3.25, nF = Math.floor((hw - 1.5) / fH);
+      col = wallC.map((c) => Math.min(255, Math.round(c * 1.04)));
+      for (let j = 0; j < n; j++) if (el[j] >= 6) { const a = P[j], b = P[(j + 1) % n]; boxEdge(a[0], a[1], b[0], b[1], en[j][0], en[j][1], 2.4, 4.25, 4.55); } // entrance canopy
+      if (tv === 2) {
+        // apartments: a balcony slab and a glazed balustrade on every floor of every long face
+        for (let j = 0; j < n; j++) {
+          if (el[j] < 7) continue;
+          const a = P[j], b = P[(j + 1) % n], nX = en[j][0], nZ = en[j][1];
+          const a0 = a[0] + (b[0] - a[0]) * 0.10, a1 = a[1] + (b[1] - a[1]) * 0.10, b0 = a[0] + (b[0] - a[0]) * 0.90, b1 = a[1] + (b[1] - a[1]) * 0.90;
+          for (let fl = 2; fl < nF; fl++) {
+            const y0 = fl * fH;
+            col = wallC; boxEdge(a0, a1, b0, b1, nX, nZ, 1.25, y0 - 0.02, y0 + 0.14);
+            col = [128, 150, 166]; boxEdge(a0 + nX * 1.17, a1 + nZ * 1.17, b0 + nX * 1.17, b1 + nZ * 1.17, nX, nZ, 0.08, y0 + 0.14, y0 + 1.10);
+          }
+        }
+      } else if (tv === 4) {
+        // curtain wall with vertical aluminium fins
+        col = [196, 200, 204];
+        for (let j = 0; j < n; j++) {
+          const a = P[j], b = P[(j + 1) % n], nX = en[j][0], nZ = en[j][1], cnt = Math.floor(el[j] / 3.1);
+          const tx = (b[0] - a[0]) / el[j], tz = (b[1] - a[1]) / el[j], pad = (el[j] - cnt * 3.1) / 2;
+          for (let q = 0; q <= cnt; q++) { const t = pad + q * 3.1, px = a[0] + tx * t, pz = a[1] + tz * t; boxEdge(px - tx * 0.07, pz - tz * 0.07, px + tx * 0.07, pz + tz * 0.07, nX, nZ, 0.55, 8, top); }
+        }
+      }
+      if (tv >= 3 && hRaw > 40) {
+        // open crown screen above the roof line
+        col = wallC.map((c) => Math.round(c * 0.55));
+        for (let j = 0; j < n; j++) { const a = P[j], b = P[(j + 1) % n]; boxEdge(a[0] - en[j][0] * 0.3, a[1] - en[j][1] * 0.3, b[0] - en[j][0] * 0.3, b[1] - en[j][1] * 0.3, en[j][0], en[j][1], 0.3, top, top + 3.6); }
+        B.box.expandByPoint(_p.set(cx, top + 4, cz));
+      }
+    } else if (kind === 1 && hRaw >= 6) {
+      // shophouse (ruko) rows: a canopy over the shopfronts; malls: a deep entrance canopy
+      const mallB = sz === 2;
+      col = mallB ? [222, 222, 220] : [208, 205, 198];
+      for (let j = 0; j < n; j++) if (el[j] >= (mallB ? 8 : 4)) { const a = P[j], b = P[(j + 1) % n]; boxEdge(a[0], a[1], b[0], b[1], en[j][0], en[j][1], mallB ? 3.2 : 1.35, mallB ? 4.7 : 3.32, mallB ? 5.0 : 3.46); }
+    }
+    B.ensure(n * 24 + 64, n * 36 + (n + 8) * 6 + 128);   // the roof below still needs its budget
 
     if (hip) {
       // ---- hipped roof with 0.6 m eaves
@@ -306,7 +364,7 @@ export function buildBuildings(data, env, site) {
     g.setAttribute('aB', new THREE.BufferAttribute(T.ab.subarray(0, T.v * 4), 4, true));
     g.setAttribute('aP', new THREE.BufferAttribute(T.ap.subarray(0, T.v * 2), 2, false));
     g.setIndex(new THREE.BufferAttribute(T.idx.subarray(0, T.k), 1));
-    g.boundingBox = T.box; g.boundingSphere = T.box.getBoundingSphere(new THREE.Sphere());
+    T.box.expandByScalar(4); g.boundingBox = T.box; g.boundingSphere = T.box.getBoundingSphere(new THREE.Sphere());
     const m = new THREE.Mesh(g, material);
     m.castShadow = m.receiveShadow = true; m.matrixAutoUpdate = false;
     group.add(m);
@@ -345,7 +403,8 @@ const BLD_COLOR = /* glsl */ `
   float house = step(kind, 0.5), shop = step(0.5, kind) * step(kind, 1.5), tower = step(1.5, kind) * step(kind, 2.5);
   float ind = step(2.5, kind) * step(kind, 3.5), pub = step(3.5, kind) * step(kind, 4.5), shed = step(4.5, kind);
   float style = hash12(vec2(seed, seed2 + 3.0));
-  float glassT = tower * step(0.55, style);
+  float tvar = floor((vB.y * 255.0 - kind * 51.0) / 4.0 + 0.5);   // tower variant chosen by the geometry builder
+  float glassT = tower * step(2.5, tvar);
   // per-building glass tint (blue / green / silver / bronze coated glass) and accent colour
   float tintR = fract(seed * 0.618 + seed2 * 0.137);
   vec3 tintC = tintR < 0.34 ? vec3(0.50, 0.70, 0.95) : tintR < 0.6 ? vec3(0.55, 0.82, 0.80) : tintR < 0.8 ? vec3(0.80, 0.86, 0.95) : vec3(0.92, 0.74, 0.50);
@@ -369,7 +428,7 @@ const BLD_COLOR = /* glsl */ `
   float cellR = hash12(cid + seed * 1.7);
   float ground = 1.0 - step(1.0, cid.y);
   vec2 w0 = vec2(0.22, 0.30), w1 = vec2(0.78, 0.80);
-  float ribbon = tower * (1.0 - glassT) * step(style, 0.18);
+  float ribbon = tower * step(tvar, 0.5);
   if (glassT > 0.5) { w0 = vec2(0.03, 0.27); w1 = vec2(0.97, 0.98); }      // vision glass above a spandrel panel
   else if (ribbon > 0.5) { w0 = vec2(-0.05, 0.30); w1 = vec2(1.05, 0.80); } // continuous ribbon windows
   else if (tower > 0.5) { w0 = vec2(0.10, 0.16); w1 = vec2(0.90, 0.84); }
@@ -391,7 +450,7 @@ const BLD_COLOR = /* glsl */ `
   if (atr > 0.5) { w0 = vec2(0.02, 0.03); w1 = vec2(0.98, 0.97); }
   float cw = max(glassT, atr);   // curtain-wall glazing
   // concrete towers: solid accent piers, a windowless crown, a glazed lobby
-  float towerPier = tower * (1.0 - glassT) * step(hash12(vec2(cid.x, seed + 5.0)), 0.16) * (1.0 - ground);
+  float towerPier = tower * step(0.5, tvar) * step(tvar, 1.5) * step(hash12(vec2(cid.x, seed + 5.0)), 0.16) * (1.0 - ground);
   float towerTop = tower * step(bh - floorH * 1.15, y);
   if (tower * ground > 0.5) { w0 = vec2(0.03, 0.03); w1 = vec2(0.97, 0.80); }
   float blank = house * step(0.74, cellR) * (1.0 - ground) + ind * step(0.4, cellR) + shed + mall * (1.0 - atr) * (1.0 - ground) * (1.0 - step(0.5, cid.y) * step(cid.y, 1.5));
@@ -445,9 +504,8 @@ const BLD_COLOR = /* glsl */ `
   // tower styles: glass curtain wall with mullions / residential with balconies
   float mull = cw * (1.0 - smoothstep(0.0, 0.04 + aa.x, min(cf.x, 1.0 - cf.x)));
   mull = max(mull, atr * lodI * (1.0 - smoothstep(0.0, 0.012 + aa.x, abs(fract(cf.x * 3.0) - 0.5) - 0.48)));
-  float balcony = tower * (1.0 - glassT) * step(0.35, style) * below;
-  float balSlab = balcony * (1.0 - smoothstep(0.08, 0.1 + aa.y, cf.y));
-  float balRail = balcony * step(0.1, cf.y) * step(cf.y, 0.38) * step(0.06, cf.x) * step(cf.x, 0.94);
+  float balcony = tower * step(1.5, tvar) * step(tvar, 2.5) * below;   // slabs and balustrades are real geometry
+  float balSlab = 0.0, balRail = 0.0;
   wc *= 1.0 - 0.20 * balcony * (1.0 - blank) * smoothstep(0.70, 0.98, cf.y) * lodW;   // shade under the slab above
   // billboards on mall segments
   float bbH = min(7.0, bh - floorH * 1.25 - 2.0);
