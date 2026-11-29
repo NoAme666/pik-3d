@@ -582,7 +582,7 @@ const BLD_EMISSIVE = /* glsl */ `
   vec3 Rv = reflect(Vd, N);
   vec3 skyR = mix(uSkyHor, uSkyTop, pow(clamp(Rv.y, 0.0, 1.0), 0.5));
   // below the reflected horizon the glass mirrors the neighbourhood, not the sky
-  float skyline = smoothstep(-0.02, 0.07, Rv.y - 0.10 * vnoise(vec2(atan(Rv.z, Rv.x) * 9.0 + seed, cid.y * 0.3)));
+  float skyline = smoothstep(-0.02, 0.07, Rv.y - 0.10 * vnoise(vec2((Rv.x * 5.0 + Rv.z * 7.0) + seed, cid.y * 0.3)));
   skyR = mix(uSkyHor * vec3(0.20, 0.21, 0.20), skyR, skyline);
   totalEmissiveRadiance += skyR * (0.05 + 0.6 * fres) * mix(0.6, 1.0, glassT) * glassM * isWall * (1.0 - uNight * 0.92);
   if (uNight > 0.001) {
@@ -605,7 +605,8 @@ const BLD_EMISSIVE = /* glsl */ `
     vec3 eCrown = crown * isWall * tower * step(55.0, bh) * smoothstep(bh + 0.2, bh + 0.8, y) * 2.4;
     // street light washing the lower walls, a little sky glow on roofs
     vec3 lampC = vec3(1.0, 0.70, 0.42);
-    vec3 eSpill = diffuseColor.rgb * lampC * (site.g * 2.2 + site.g * site.g * 2.5) * exp(-y / 9.0) * isWall;
+    // (y is only a height on walls; elsewhere it is a roof coordinate and exp() of it can overflow to NaN)
+    vec3 eSpill = isWall > 0.5 ? diffuseColor.rgb * lampC * (site.g * 2.2 + site.g * site.g * 2.5) * exp(-clamp(y, 0.0, 200.0) / 9.0) : vec3(0.0);
     vec3 eRoof = diffuseColor.rgb * vec3(0.9, 0.7, 0.5) * site.g * 0.25 * (isFlat + isPitch);
     totalEmissiveRadiance += (eWin * mix(1.35, 0.85, tower) + eShop + eSign + eCrown * 0.7 + eSpill + eRoof) * uNight;
   }
