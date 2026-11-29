@@ -122,6 +122,18 @@ export function buildBuildings(data, env, site) {
     }
     let area = 0; for (let j = 0; j < n; j++) { const a = P[j], b = P[(j + 1) % n]; area += a[0] * b[1] - b[0] * a[1]; } area = Math.abs(area / 2);
     sz = area < 260 ? 0 : area < 2500 ? 1 : 2;
+    // OSM footprints overlap a lot (building + building:part sharing a wall plane), which z-fights into
+    // per-pixel noise. Pull every building's walls in by its own few centimetres so one always wins.
+    {
+      const inset = 0.005 + (((seed * 40503) >>> 0) % 256) / 255 * 0.085;
+      const I = [];
+      for (let j = 0; j < n; j++) {
+        const a = en[(j + n - 1) % n], b = en[j];
+        const k = inset / Math.max(0.35, 1 + a[0] * b[0] + a[1] * b[1]);
+        I.push([P[j][0] - (a[0] + b[0]) * k, P[j][1] - (a[1] + b[1]) * k]);
+      }
+      for (let j = 0; j < n; j++) { P[j] = I[j]; flatXY[j * 2] = I[j][0]; flatXY[j * 2 + 1] = I[j][1]; }
+    }
 
     // ---- choose the roof form
     let hip = false;
@@ -135,7 +147,7 @@ export function buildBuildings(data, env, site) {
     const parapet = !hip && (kind === 0 || kind === 1 || kind === 2 || kind === 4) && n <= 48 && hRaw > 4;
 
     // hipped roof dimensions
-    let rise = 0, hw = hRaw;
+    let rise = 0, hw = hRaw + ((seed >> 3) & 31) * 0.004; // tiny height jitter: coplanar roofs of overlapping parts
     let ax_ = 0, az_ = 0, Lg = 0, W = 0;
     if (hip) {
       const l02 = (el[0] + el[2]) / 2, l13 = (el[1] + el[3]) / 2;
@@ -284,7 +296,8 @@ const BLD_COLOR = /* glsl */ `
   float bigRoof = step(1.5, szc);
   float isWall = 1.0 - step(0.5, part), isFlat = step(0.5, part) * step(part, 1.5), isPitch = step(1.5, part) * step(part, 2.5);
   float isTrim = step(2.5, part) * step(part, 3.5), isPlant = step(3.5, part);
-  float seed = vB.x * 255.0, kind = floor(vB.y * 5.0 + 0.5), bh = vB.z * 255.0, seed2 = vB.w * 255.0;
+  // round the per-building constants: interpolation jitters them by an ulp, which the hashes amplify into noise
+  float seed = floor(vB.x * 255.0 + 0.5), kind = floor(vB.y * 5.0 + 0.5), bh = floor(vB.z * 255.0 + 0.5), seed2 = floor(vB.w * 255.0 + 0.5);
   float house = step(kind, 0.5), shop = step(0.5, kind) * step(kind, 1.5), tower = step(1.5, kind) * step(kind, 2.5);
   float ind = step(2.5, kind) * step(kind, 3.5), pub = step(3.5, kind) * step(kind, 4.5), shed = step(4.5, kind);
   float style = hash12(vec2(seed, seed2 + 3.0));
