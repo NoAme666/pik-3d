@@ -246,7 +246,10 @@ async function buildRoads() {
   for (const e of await load('roads')) {
     const t = e.tags || {}, d = ROAD[t.highway]; if (!d || !e.geometry) continue;
     if (t.tunnel === 'yes' || t.area === 'yes' || /parking_aisle|driveway/.test(t.service || '')) continue;
-    const flags = (t.bridge && t.bridge !== 'no' ? 1 : 0) | (t.oneway === 'yes' || t.highway === 'motorway' ? 4 : 0);
+    const bridge = t.bridge && t.bridge !== 'no';
+    // bits 4-5: OSM layer of bridges (0-3), used to lift decks to their real level
+    const layer = bridge ? Math.min(3, Math.max(0, parseInt(t.layer) || 1)) : 0;
+    const flags = (bridge ? 1 : 0) | (t.oneway === 'yes' || t.highway === 'motorway' ? 4 : 0) | (layer << 4);
     addLine(d[0], geomToRing(e.geometry), widthOf(t, d[1]), flags); n++; stats[t.highway] = (stats[t.highway] || 0) + 1;
   }
   // arterial network beyond the detailed core (drawn faintly, gives the night view its horizon)

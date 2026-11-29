@@ -13,6 +13,7 @@ import { buildBuildings } from './layers/buildings.js';
 import { buildRoads } from './layers/roads.js';
 import { buildTrees } from './layers/trees.js';
 import { LANDMARKS, VIEWS } from './landmarks.js';
+import { createSite, bakeSite } from './sitemap.js';
 
 const $ = (id) => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -232,14 +233,20 @@ function buildHud() {
 async function boot() {
   await stage('正在加载场景数据…', 4);
   data = await loadScene((p) => { $('ldBar').style.width = 4 + p * 30 + '%'; });
+  const site = createSite(data);
   await stage('生成陆地与海域…', 38);
-  scene.add((layers.ground = buildGround(data, env)));
+  scene.add((layers.ground = buildGround(data, env, site)));
   await stage('生成道路网络…', 50);
-  scene.add((layers.roads = buildRoads(data, env)));
+  scene.add((layers.roads = buildRoads(data, env, site)));
   await stage('生成建筑群…', 60);
-  scene.add((layers.buildings = buildBuildings(data, env)));
+  scene.add((layers.buildings = buildBuildings(data, env, site)));
+  await stage('烘焙场地贴图…', 78);
+  bakeSite(renderer, site, {
+    land: [layers.ground.userData.land], water: layers.ground.userData.water,
+    roads: layers.roads.userData.flatMeshes, buildings: layers.buildings.children,
+  });
   await stage('种植红树林与绿化…', 84);
-  scene.add((layers.trees = buildTrees(data)));
+  scene.add((layers.trees = buildTrees(data, site)));
   await stage('布置地标与灯光…', 92);
   scene.add((layers.labels = new THREE.Group()));
   for (const lm of LANDMARKS) makeLabel(lm);
@@ -258,7 +265,7 @@ async function boot() {
   $('loading').classList.add('done');
   if (!params.has('view')) { flyTo(startView, 4.5); setActiveView(startView.id); }
 
-  window.PIK = { THREE, scene, camera, controls, renderer, env, layers, data, flyTo, setTime, setMode, addMarker, views: VIEWS, lonLatToWorld: data.lonLatToWorld, worldToLonLat: data.worldToLonLat };
+  window.PIK = { THREE, scene, camera, controls, renderer, env, layers, data, site, flyTo, setTime, setMode, addMarker, views: VIEWS, lonLatToWorld: data.lonLatToWorld, worldToLonLat: data.worldToLonLat };
   renderer.setAnimationLoop(frame);
 }
 

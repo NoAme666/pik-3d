@@ -1,166 +1,525 @@
-// ~100k extruded OSM footprints, bucketed into spatial tiles (frustum + shadow culling),
-// with procedural facades: glazing by day, lit windows / shopfronts / tower crowns by night.
+// ~100k extruded OSM footprints, bucketed into spatial tiles (frustum + shadow culling).
+// Geometry per building:
+//   - rectangular houses / small shophouses: walls + hipped roof with overhanging eaves, fascia, soffit
+//   - everything else: walls + flat roof; most flat roofs get a parapet (outer + inner face + coping)
+//   - towers: a rooftop plant room
+// The shader then adds: clay-tile / corrugated-metal / concrete roofs with water tanks and AC units,
+// facades per building type (houses with garages, shophouses with shopfronts and signboards, glass or
+// balconied towers, ribbed industrial sheds), rain streaks and grime, interior-mapped rooms behind the
+// windows (lit at night), sky reflections in the glass, and street light spilling up the walls.
 import * as THREE from 'three';
 import earcut from 'earcut';
 import { NOISE } from '../glsl.js';
+import { SITE_GLSL } from '../sitemap.js';
 
 const TILE = 1900;
 // kind: 0 house, 1 commercial, 2 high-rise, 3 industrial, 4 public, 5 shed
 const WALLS = [
-  ['#f1ebdf', '#ece3d2', '#f4f1ea', '#e6dccb', '#efe6da'],
+  ['#efe9dc', '#e9e0cd', '#f3f0e8', '#e3d8c4', '#ede3d4', '#e6e2da', '#ddd5c6'],
   ['#ece9e3', '#e3ded6', '#f2efe9', '#d9d6d0', '#e8dfd0'],
-  ['#f3f3f1', '#dfe6ec', '#e7dcc8', '#cfd9e2', '#f0ebe2', '#d6dde0'],
-  ['#d7dadc', '#cfd3d6', '#e0ddd6', '#c9cdd0'],
+  ['#f1f1ee', '#dfe4e8', '#e7dcc8', '#d3dbe1', '#efe9df', '#d8dcdc'],
+  ['#d3d7da', '#c9ced2', '#dedbd3', '#c3c9cd'],
   ['#efe7d5', '#e9e2d4', '#f1eee6'],
-  ['#c9c9c6', '#bfc2c4'],
+  ['#c4c6c6', '#babec1'],
 ];
+// roofs: houses mostly terracotta / brown clay tile, some dark glazed tile and metal
 const ROOFS = [
-  ['#b9623f', '#c57750', '#a55540', '#bd7253', '#8f5a49', '#aaa59c', '#c8845c', '#96695c', '#b5afa6', '#8c8780', '#c9c0b0', '#a3978a', '#7e6f66', '#d0c8ba', '#b08a70', '#9a9da0'],
-  ['#c9c7c2', '#bdbbb6', '#d4d1ca', '#a9b2ba', '#b9b0a4'],
-  ['#c5c6c8', '#b4b8bc', '#d0cdc6', '#a8aeb4'],
-  ['#9fb1c0', '#c3c7cb', '#aab7c2', '#b99a8e', '#aeb4b8', '#93a6b6', '#b9bcbf', '#a5a8a6'],
-  ['#7da08a', '#b9694c', '#c9c5bc', '#8fa7b8'],
-  ['#b5b7b9', '#a7abae', '#c2beb6'],
+  ['#b5603e', '#c0704b', '#a3533c', '#ba6d4f', '#8c5446', '#6f6a66', '#c47f58', '#93624f', '#5d5a58', '#a65c3f', '#7c7471', '#b26a4a', '#8a4a38', '#c98a63', '#9b9790', '#7a5a4c'],
+  ['#c9c7c2', '#bdbbb6', '#cfccc5', '#a9b2ba', '#b9b0a4'],
+  ['#c3c4c4', '#b6b9bb', '#cdcac3', '#aab0b5'],
+  ['#a9b8c4', '#c3c7cb', '#b2bec8', '#b49a8e', '#aeb4b8', '#9caebc', '#bcbfc1', '#a8aba8'],
+  ['#7d9c87', '#b5664b', '#c9c5bc', '#8fa6b6'],
+  ['#b0b3b5', '#a5a9ac', '#bfbab2'],
 ];
 const toLinear8 = (hex) => { const c = new THREE.Color(hex); return [Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255)]; };
 const WALLS_L = WALLS.map((p) => p.map(toLinear8)), ROOFS_L = ROOFS.map((p) => p.map(toLinear8));
 
-export function buildBuildings(data, env) {
+// surface part ids (attribute aP.x)
+const WALL = 0, FLAT = 1, PITCH = 2, TRIM = 3, PLANT = 4;
+// roof material (aP.y): 0 clay tile, 1 corrugated metal, 2 concrete
+const TILE_M = 0, METAL = 1, CONCRETE = 2;
+
+/** growable vertex store for one culling tile */
+function makeTile() {
+  const t = { v: 0, k: 0, cap: 0, icap: 0, box: new THREE.Box3() };
+  const realloc = (A, old, n) => { const a = new A(n); if (old) a.set(old.subarray(0, Math.min(old.length, n))); return a; };
+  t.ensure = (nv, ni) => {
+    if (t.v + nv > t.cap) {
+      const c = Math.max(t.v + nv, t.cap * 2, 8192);
+      t.pos = realloc(Float32Array, t.pos, c * 3); t.nor = realloc(Int8Array, t.nor, c * 3); t.uv = realloc(Float32Array, t.uv, c * 2);
+      t.col = realloc(Uint8Array, t.col, c * 3); t.ab = realloc(Uint8Array, t.ab, c * 4); t.ap = realloc(Uint8Array, t.ap, c * 2);
+      t.cap = c;
+    }
+    if (t.k + ni > t.icap) { const c = Math.max(t.k + ni, t.icap * 2, 16384); t.idx = realloc(Uint32Array, t.idx, c); t.icap = c; }
+  };
+  return t;
+}
+
+export function buildBuildings(data, env, site) {
   const meta = data.get('bldMeta'), xy = data.get('bldXY'), Q = data.meta.buildingQuantum;
   const N = meta.length / 4, core = data.meta.core;
   const nx = Math.ceil((core.x1 - core.x0) / TILE) + 2, nz = Math.ceil((core.z1 - core.z0) / TILE) + 2;
-  const T = nx * nz;
-  const tileOf = new Uint16Array(N), tv = new Uint32Array(T), ti = new Uint32Array(T);
+  const tiles = new Array(nx * nz).fill(null);
+  const P = [];   // footprint points of the current building [[x,z],...]
+  const ab = [0, 0, 0, 0];
+  let B = null, col = null, sz = 0;
+
+  const vert = (x, y, z, nX, nY, nZ, u, w, part, rmat) => {
+    const v = B.v++;
+    B.pos[v * 3] = x; B.pos[v * 3 + 1] = y; B.pos[v * 3 + 2] = z;
+    B.nor[v * 3] = Math.round(nX * 127); B.nor[v * 3 + 1] = Math.round(nY * 127); B.nor[v * 3 + 2] = Math.round(nZ * 127);
+    B.uv[v * 2] = u; B.uv[v * 2 + 1] = w;
+    B.col[v * 3] = col[0]; B.col[v * 3 + 1] = col[1]; B.col[v * 3 + 2] = col[2];
+    B.ab[v * 4] = ab[0]; B.ab[v * 4 + 1] = ab[1]; B.ab[v * 4 + 2] = ab[2]; B.ab[v * 4 + 3] = ab[3];
+    B.ap[v * 2] = part; B.ap[v * 2 + 1] = rmat + 4 * sz; // + footprint size class
+    return v;
+  };
+  const tri = (a, b, c) => { B.idx[B.k++] = a; B.idx[B.k++] = b; B.idx[B.k++] = c; };
+  /** triangle with its winding fixed to face the given direction */
+  const triFacing = (a, b, c, dx, dy, dz) => {
+    const p = B.pos, ux = p[b * 3] - p[a * 3], uy = p[b * 3 + 1] - p[a * 3 + 1], uz = p[b * 3 + 2] - p[a * 3 + 2];
+    const vx = p[c * 3] - p[a * 3], vy = p[c * 3 + 1] - p[a * 3 + 1], vz = p[c * 3 + 2] - p[a * 3 + 2];
+    const fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
+    if (fx * dx + fy * dy + fz * dz >= 0) tri(a, b, c); else tri(a, c, b);
+  };
+  /** vertical wall strip a->b from y0 to y1, outward normal (nX, nZ), u running from u0 */
+  const wallQuad = (ax, az, bx, bz, y0, y1, nX, nZ, u0, len, part) => {
+    const v0 = vert(ax, y0, az, nX, 0, nZ, u0, y0, part, 0), v1 = vert(bx, y0, bz, nX, 0, nZ, u0 + len, y0, part, 0);
+    const v2 = vert(bx, y1, bz, nX, 0, nZ, u0 + len, y1, part, 0), v3 = vert(ax, y1, az, nX, 0, nZ, u0, y1, part, 0);
+    triFacing(v0, v1, v2, nX, 0, nZ); triFacing(v0, v2, v3, nX, 0, nZ);
+  };
+  /** flat polygon at height y facing up/down; uv aligned with the first edge */
+  const flatPoly = (pts, y, up, part, rmat, flatXY) => {
+    const n = pts.length, ox = pts[0][0], oz = pts[0][1];
+    let ex = pts[1][0] - ox, ez = pts[1][1] - oz; const el = Math.hypot(ex, ez) || 1; ex /= el; ez /= el;
+    const base = B.v;
+    for (const [x, z] of pts) vert(x, y, z, 0, up, 0, (x - ox) * ex + (z - oz) * ez, -(x - ox) * ez + (z - oz) * ex, part, rmat);
+    const t = n === 3 ? [0, 1, 2] : earcut(flatXY || pts.flat());
+    for (let q = 0; q < t.length; q += 3) triFacing(base + t[q], base + t[q + 1], base + t[q + 2], 0, up, 0);
+  };
+
   let o = 0;
+  const flatXY = [];
   for (let i = 0; i < N; i++) {
-    const n = meta[i * 4];
-    const tx = Math.min(nx - 1, Math.max(0, Math.floor((xy[o] * Q - core.x0) / TILE) + 1)), tz = Math.min(nz - 1, Math.max(0, Math.floor((xy[o + 1] * Q - core.z0) / TILE) + 1));
-    const t = (tileOf[i] = tz * nx + tx);
-    tv[t] += n * 5; ti[t] += n * 6 + (n - 2) * 3; o += n * 2;
-  }
-  const tiles = [];
-  for (let t = 0; t < T; t++) {
-    tiles.push(tv[t] ? { pos: new Float32Array(tv[t] * 3), nor: new Int8Array(tv[t] * 3), uv: new Float32Array(tv[t] * 2), col: new Uint8Array(tv[t] * 3), ab: new Uint8Array(tv[t] * 4), idx: new Uint32Array(ti[t]), v: 0, k: 0, box: new THREE.Box3() } : null);
-  }
-  const flat = [];
-  o = 0;
-  for (let i = 0; i < N; i++) {
-    const n = meta[i * 4], h = meta[i * 4 + 1] / 10, kind = meta[i * 4 + 2], seed = meta[i * 4 + 3];
-    const B = tiles[tileOf[i]];
-    const shade = 0.9 + ((seed >> 8) & 255) / 255 * 0.14;
-    const wall = WALLS_L[kind][seed % WALLS_L[kind].length].map((c) => Math.min(255, c * shade)), roof = ROOFS_L[kind][(seed >> 4) % ROOFS_L[kind].length].map((c) => Math.min(255, c * shade));
-    const s8 = seed & 255, k8 = Math.round((kind / 5) * 255), h8 = Math.min(255, Math.round(h));
-    let u = 0;
-    // walls: 4 vertices per edge (hard normals, running u along the perimeter)
+    const n = meta[i * 4], hRaw = meta[i * 4 + 1] / 10, kind = meta[i * 4 + 2], seed = meta[i * 4 + 3];
+    P.length = 0; flatXY.length = 0;
+    let cx = 0, cz = 0;
+    for (let j = 0; j < n; j++) { const x = xy[o + j * 2] * Q, z = xy[o + j * 2 + 1] * Q; P.push([x, z]); flatXY.push(x, z); cx += x; cz += z; }
+    o += n * 2; cx /= n; cz /= n;
+    const tx = Math.min(nx - 1, Math.max(0, Math.floor((P[0][0] - core.x0) / TILE) + 1)), tz = Math.min(nz - 1, Math.max(0, Math.floor((P[0][1] - core.z0) / TILE) + 1));
+    B = tiles[tz * nx + tx] ??= makeTile();
+    const r1 = ((seed * 2654435761) >>> 0) / 4294967296, r2 = ((seed * 1597334677 + 12345) >>> 0) / 4294967296;
+    const shade = 0.92 + ((seed >> 8) & 255) / 255 * 0.12;
+    const wallC = WALLS_L[kind][seed % WALLS_L[kind].length].map((c) => Math.min(255, Math.round(c * shade)));
+    const roofC = ROOFS_L[kind][(seed >> 4) % ROOFS_L[kind].length].map((c) => Math.min(255, Math.round(c * shade)));
+
+    // edge normals (outward) and lengths
+    const en = [], el = [];
     for (let j = 0; j < n; j++) {
-      const ax = xy[o + j * 2] * Q, az = xy[o + j * 2 + 1] * Q, j2 = (j + 1) % n, bx = xy[o + j2 * 2] * Q, bz = xy[o + j2 * 2 + 1] * Q;
+      const [ax, az] = P[j], [bx, bz] = P[(j + 1) % n];
       const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz) || 1e-6;
-      const nxn = Math.round((dz / len) * 127), nzn = Math.round((-dx / len) * 127);
-      const v = B.v;
-      B.pos.set([ax, 0, az, bx, 0, bz, bx, h, bz, ax, h, az], v * 3);
-      B.uv.set([u, 0, u + len, 0, u + len, h, u, h], v * 2);
-      for (let q = 0; q < 4; q++) {
-        B.nor[(v + q) * 3] = nxn; B.nor[(v + q) * 3 + 2] = nzn;
-        B.col[(v + q) * 3] = wall[0]; B.col[(v + q) * 3 + 1] = wall[1]; B.col[(v + q) * 3 + 2] = wall[2];
-        B.ab[(v + q) * 4] = s8; B.ab[(v + q) * 4 + 1] = k8; B.ab[(v + q) * 4 + 2] = h8; B.ab[(v + q) * 4 + 3] = (seed >> 8) & 255;
-      }
-      B.idx.set([v, v + 2, v + 1, v, v + 3, v + 2], B.k); B.k += 6; B.v += 4; u += len;
+      en.push([dz / len, -dx / len]); el.push(len);
     }
-    // roof
-    const r0 = B.v;
-    flat.length = n * 2;
+    let area = 0; for (let j = 0; j < n; j++) { const a = P[j], b = P[(j + 1) % n]; area += a[0] * b[1] - b[0] * a[1]; } area = Math.abs(area / 2);
+    sz = area < 260 ? 0 : area < 2500 ? 1 : 2;
+
+    // ---- choose the roof form
+    let hip = false;
+    if (n === 4 && hRaw < 24 && (kind === 0 || (kind === 1 && area < 700) || (kind === 4 && area < 900))) {
+      hip = true;
+      for (let j = 0; j < 4; j++) { const a = en[j], b = en[(j + 1) % 4]; if (Math.abs(a[0] * b[0] + a[1] * b[1]) > 0.33) hip = false; } // near-rectangular
+      if (kind === 0 && r2 < 0.10) hip = false;           // some modern flat-roofed houses
+      if (kind === 1 && r2 < 0.45) hip = false;           // many shophouse rows are flat-roofed
+    }
+    const rmat = kind === 3 || kind === 5 ? METAL : hip ? (r1 < 0.12 ? METAL : TILE_M) : CONCRETE;
+    const parapet = !hip && (kind === 0 || kind === 1 || kind === 2 || kind === 4) && n <= 48 && hRaw > 4;
+
+    // hipped roof dimensions
+    let rise = 0, hw = hRaw;
+    let ax_ = 0, az_ = 0, Lg = 0, W = 0;
+    if (hip) {
+      const l02 = (el[0] + el[2]) / 2, l13 = (el[1] + el[3]) / 2;
+      const e = l02 >= l13 ? 0 : 1;
+      // axis = average direction of the long edge pair
+      const d0x = P[e + 1][0] - P[e][0], d0z = P[e + 1][1] - P[e][1], d2x = P[e + 2][0] - P[(e + 3) % 4][0], d2z = P[e + 2][1] - P[(e + 3) % 4][1];
+      ax_ = d0x + d2x; az_ = d0z + d2z; const al = Math.hypot(ax_, az_) || 1; ax_ /= al; az_ /= al;
+      Lg = Math.max(l02, l13); W = Math.min(l02, l13);
+      const pitch = kind === 0 ? 0.50 + r2 * 0.18 : 0.42;   // tan of the roof pitch (~27-34 deg)
+      rise = Math.min(4.5, (W / 2 + 0.6) * pitch);
+      hw = Math.max(3.0, hRaw - rise * 0.55);
+    }
+    const s8 = seed & 255, k8 = Math.round((kind / 5) * 255), h8 = Math.min(255, Math.round(hw));
+    ab[0] = s8; ab[1] = k8; ab[2] = h8; ab[3] = (seed >> 8) & 255;
+
+    // worst-case vertex budget for this building
+    B.ensure(n * 24 + 64, n * 36 + (n + 8) * 6 + 128);
+
+    // ---- walls
+    col = wallC;
+    const top = parapet ? hw + 1.0 : hw;
+    let u = 0;
     for (let j = 0; j < n; j++) {
-      const x = xy[o + j * 2] * Q, z = xy[o + j * 2 + 1] * Q, v = B.v++;
-      flat[j * 2] = x; flat[j * 2 + 1] = z;
-      B.pos[v * 3] = x; B.pos[v * 3 + 1] = h; B.pos[v * 3 + 2] = z;
-      B.uv[v * 2] = x; B.uv[v * 2 + 1] = z;
-      B.nor[v * 3 + 1] = 127;
-      B.col[v * 3] = roof[0]; B.col[v * 3 + 1] = roof[1]; B.col[v * 3 + 2] = roof[2];
-      B.ab[v * 4] = s8; B.ab[v * 4 + 1] = k8; B.ab[v * 4 + 2] = h8; B.ab[v * 4 + 3] = (seed >> 8) & 255;
+      const [ax, az] = P[j], [bx, bz] = P[(j + 1) % n];
+      wallQuad(ax, az, bx, bz, 0, top, en[j][0], en[j][1], u, el[j], WALL);
+      u += el[j];
     }
-    const tri = n === 3 ? [0, 1, 2] : earcut(flat);
-    for (let q = 0; q < tri.length; q += 3) {
-      const a = tri[q], b = tri[q + 1], c = tri[q + 2];
-      const ny = (flat[b * 2 + 1] - flat[a * 2 + 1]) * (flat[c * 2] - flat[a * 2]) - (flat[b * 2] - flat[a * 2]) * (flat[c * 2 + 1] - flat[a * 2 + 1]);
-      if (ny >= 0) B.idx.set([r0 + a, r0 + b, r0 + c], B.k); else B.idx.set([r0 + a, r0 + c, r0 + b], B.k);
-      B.k += 3;
+    for (const [x, z] of P) { B.box.expandByPoint(_p.set(x, 0, z)); B.box.expandByPoint(_p.set(x, hw + rise + 1.2, z)); }
+
+    if (hip) {
+      // ---- hipped roof with 0.6 m eaves
+      const ov = kind === 0 ? 0.6 : 0.8, ye = hw - 0.05;
+      const E = [];
+      for (let j = 0; j < 4; j++) {
+        const a = en[(j + 3) % 4], b = en[j]; let ox = a[0] + b[0], oz = a[1] + b[1];
+        const k = 1 / Math.max(0.5, 1 + a[0] * b[0] + a[1] * b[1]); ox *= k; oz *= k;
+        E.push([P[j][0] + ox * ov, P[j][1] + oz * ov]);
+      }
+      const half = Math.max(0, (Lg - W) / 2), yr = ye + rise;
+      const R = [[cx - ax_ * half, cz - az_ * half], [cx + ax_ * half, cz + az_ * half]];
+      const side = (p) => ((p[0] - cx) * ax_ + (p[1] - cz) * az_ >= 0 ? 1 : 0);
+      col = roofC;
+      for (let j = 0; j < 4; j++) {
+        const A = E[j], Bp = E[(j + 1) % 4];
+        const ex = Bp[0] - A[0], ez = Bp[1] - A[1], elen = Math.hypot(ex, ez) || 1, ux = ex / elen, uz = ez / elen;
+        const sa = side(A), sb = side(Bp);
+        const pts = sa === sb ? [A, Bp, R[sa]] : [A, Bp, R[sb], R[sa]];
+        // face normal from the eave edge and the ridge
+        const rp = R[sb];
+        const px = rp[0] - A[0], py = yr - ye, pz = rp[1] - A[1];
+        let fnx = 0 * pz - ez * py, fny = ez * px - ex * pz, fnz = ex * py - 0 * px;
+        if (fny < 0) { fnx = -fnx; fny = -fny; fnz = -fnz; }
+        const fl = Math.hypot(fnx, fny, fnz) || 1; fnx /= fl; fny /= fl; fnz /= fl;
+        // uv: u along the eave, v up the slope (metres)
+        const base = B.v;
+        pts.forEach((p, q) => {
+          const y = q < 2 ? ye : yr;
+          const du = (p[0] - A[0]) * ux + (p[1] - A[1]) * uz;
+          const hx = p[0] - (A[0] + ux * du), hz = p[1] - (A[1] + uz * du);
+          const run = Math.hypot(hx, hz), dv = Math.hypot(run, y - ye);
+          vert(p[0], y, p[1], fnx, fny, fnz, du, dv, PITCH, rmat);
+        });
+        triFacing(base, base + 1, base + 2, fnx, fny, fnz);
+        if (pts.length === 4) triFacing(base, base + 2, base + 3, fnx, fny, fnz);
+      }
+      // fascia board around the eaves and soffit underneath
+      col = [232, 228, 220];
+      let uu = 0;
+      for (let j = 0; j < 4; j++) {
+        const A = E[j], Bp = E[(j + 1) % 4], len = Math.hypot(Bp[0] - A[0], Bp[1] - A[1]);
+        wallQuad(A[0], A[1], Bp[0], Bp[1], ye - 0.28, ye, en[j][0], en[j][1], uu, len, TRIM);
+        uu += len;
+        const s0 = vert(P[j][0], ye - 0.28, P[j][1], 0, -1, 0, 0, 0, TRIM, 0), s1 = vert(P[(j + 1) % 4][0], ye - 0.28, P[(j + 1) % 4][1], 0, -1, 0, 0, 0, TRIM, 0);
+        const s2 = vert(Bp[0], ye - 0.28, Bp[1], 0, -1, 0, 0, 0, TRIM, 0), s3 = vert(A[0], ye - 0.28, A[1], 0, -1, 0, 0, 0, TRIM, 0);
+        triFacing(s0, s1, s2, 0, -1, 0); triFacing(s0, s2, s3, 0, -1, 0);
+      }
+    } else {
+      // ---- flat roof (+ parapet)
+      col = roofC;
+      flatPoly(P, hw, 1, FLAT, rmat, n > 4 ? flatXY : null);
+      if (parapet) {
+        col = wallC;
+        const I = [];
+        for (let j = 0; j < n; j++) {
+          const a = en[(j + n - 1) % n], b = en[j];
+          const k = 0.25 / Math.max(0.35, 1 + a[0] * b[0] + a[1] * b[1]);
+          I.push([P[j][0] - (a[0] + b[0]) * k, P[j][1] - (a[1] + b[1]) * k]);
+        }
+        let uu = 0;
+        for (let j = 0; j < n; j++) {
+          const A = I[j], Bp = I[(j + 1) % n];
+          wallQuad(A[0], A[1], Bp[0], Bp[1], hw, top, -en[j][0], -en[j][1], uu, el[j], WALL);
+          uu += el[j];
+          // coping
+          const c0 = vert(P[j][0], top, P[j][1], 0, 1, 0, 0, top + 1, TRIM, 0), c1 = vert(P[(j + 1) % n][0], top, P[(j + 1) % n][1], 0, 1, 0, 0, top + 1, TRIM, 0);
+          const c2 = vert(Bp[0], top, Bp[1], 0, 1, 0, 0, top + 1, TRIM, 0), c3 = vert(A[0], top, A[1], 0, 1, 0, 0, top + 1, TRIM, 0);
+          triFacing(c0, c1, c2, 0, 1, 0); triFacing(c0, c2, c3, 0, 1, 0);
+        }
+      }
+      // ---- plant room on towers
+      if (kind === 2 && hRaw > 28) {
+        const s = 0.3 + r1 * 0.12, hp = 4.2 + r2 * 2.5, y0 = hw;
+        const M = P.map(([x, z]) => [cx + (x - cx) * s, cz + (z - cz) * s]);
+        col = wallC.map((c) => Math.round(c * 0.92));
+        let uu = 0;
+        for (let j = 0; j < n; j++) {
+          const len = el[j] * s;
+          wallQuad(M[j][0], M[j][1], M[(j + 1) % n][0], M[(j + 1) % n][1], y0, y0 + hp, en[j][0], en[j][1], uu, len, PLANT);
+          uu += len;
+        }
+        col = [170, 170, 168];
+        flatPoly(M, y0 + hp, 1, FLAT, CONCRETE, n > 4 ? M.flat() : null);
+        B.box.expandByPoint(_p.set(cx, y0 + hp, cz));
+      }
     }
-    for (let j = 0; j < n; j++) { B.box.expandByPoint(_p.set(flat[j * 2], 0, flat[j * 2 + 1])); B.box.expandByPoint(_p.set(flat[j * 2], h, flat[j * 2 + 1])); }
-    o += n * 2;
   }
 
-  const material = makeMaterial(env);
+  const material = makeMaterial(env, site);
   const group = new THREE.Group();
-  for (const B of tiles) {
-    if (!B) continue;
+  let nVerts = 0;
+  for (const T of tiles) {
+    if (!T) continue;
+    nVerts += T.v;
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(B.pos, 3));
-    g.setAttribute('normal', new THREE.BufferAttribute(B.nor, 3, true));
-    g.setAttribute('uv', new THREE.BufferAttribute(B.uv, 2));
-    g.setAttribute('color', new THREE.BufferAttribute(B.col, 3, true));
-    g.setAttribute('aB', new THREE.BufferAttribute(B.ab, 4, true));
-    g.setIndex(new THREE.BufferAttribute(B.k === B.idx.length ? B.idx : B.idx.subarray(0, B.k), 1));
-    g.boundingBox = B.box; g.boundingSphere = B.box.getBoundingSphere(new THREE.Sphere());
+    g.setAttribute('position', new THREE.BufferAttribute(T.pos.subarray(0, T.v * 3), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(T.nor.subarray(0, T.v * 3), 3, true));
+    g.setAttribute('uv', new THREE.BufferAttribute(T.uv.subarray(0, T.v * 2), 2));
+    g.setAttribute('color', new THREE.BufferAttribute(T.col.subarray(0, T.v * 3), 3, true));
+    g.setAttribute('aB', new THREE.BufferAttribute(T.ab.subarray(0, T.v * 4), 4, true));
+    g.setAttribute('aP', new THREE.BufferAttribute(T.ap.subarray(0, T.v * 2), 2, false));
+    g.setIndex(new THREE.BufferAttribute(T.idx.subarray(0, T.k), 1));
+    g.boundingBox = T.box; g.boundingSphere = T.box.getBoundingSphere(new THREE.Sphere());
     const m = new THREE.Mesh(g, material);
     m.castShadow = m.receiveShadow = true; m.matrixAutoUpdate = false;
     group.add(m);
   }
   group.userData.count = N;
+  group.userData.vertices = nVerts;
   return group;
 }
 const _p = new THREE.Vector3();
 
-function makeMaterial(env) {
+// ------------------------------------------------------------------ shader
+const BLD_COLOR = /* glsl */ `
+  float part = floor(vP.x + 0.5), szc = floor((vP.y + 0.5) / 4.0), rmat = floor(vP.y + 0.5) - szc * 4.0;
+  float bigRoof = step(1.5, szc);
+  float isWall = 1.0 - step(0.5, part), isFlat = step(0.5, part) * step(part, 1.5), isPitch = step(1.5, part) * step(part, 2.5);
+  float isTrim = step(2.5, part) * step(part, 3.5), isPlant = step(3.5, part);
+  float seed = vB.x * 255.0, kind = floor(vB.y * 5.0 + 0.5), bh = vB.z * 255.0, seed2 = vB.w * 255.0;
+  float house = step(kind, 0.5), shop = step(0.5, kind) * step(kind, 1.5), tower = step(1.5, kind) * step(kind, 2.5);
+  float ind = step(2.5, kind) * step(kind, 3.5), pub = step(3.5, kind) * step(kind, 4.5), shed = step(4.5, kind);
+  float style = hash12(vec2(seed, seed2 + 3.0));
+  float glassT = tower * step(0.55, style);
+  vec3 base = diffuseColor.rgb;
+  vec3 col = base;
+  vec3 N = normalize(vWN);
+  vec3 Vd = normalize(vWPos - cameraPosition);
+  vec4 site = siteAt(vWPos.xz);
+  float y = vWall.y;
+
+  // ================= walls
+  float bay = house > 0.5 ? 3.1 : shop > 0.5 ? 4.2 : glassT > 0.5 ? 1.55 : tower > 0.5 ? 3.4 : ind > 0.5 ? 6.0 : 3.6;
+  float floorH = shop > 0.5 ? 3.7 : ind > 0.5 ? 4.5 : 3.25;
+  vec2 cell = vec2(vWall.x / bay + seed * 0.37, y / floorH);
+  vec2 cid = floor(cell), cf = fract(cell), fwc = fwidth(cell);
+  float fwMax = max(fwc.x, fwc.y);
+  float lodW = 1.0 - smoothstep(0.22, 0.8, fwMax);     // window cells resolved
+  float lodI = 1.0 - smoothstep(0.016, 0.05, fwMax);   // interiors / fine trim resolved
+  float cellR = hash12(cid + seed * 1.7);
+  float ground = 1.0 - step(1.0, cid.y);
+  vec2 w0 = vec2(0.22, 0.30), w1 = vec2(0.78, 0.80);
+  if (glassT > 0.5) { w0 = vec2(0.04, 0.10); w1 = vec2(0.96, 0.95); }
+  else if (tower > 0.5) { w0 = vec2(0.10, 0.16); w1 = vec2(0.90, 0.84); }
+  else if (shop > 0.5) { w0 = vec2(0.12, 0.26); w1 = vec2(0.88, 0.80); }
+  else if (pub > 0.5) { w0 = vec2(0.16, 0.28); w1 = vec2(0.84, 0.78); }
+  else if (ind > 0.5) { w0 = vec2(0.08, 0.66); w1 = vec2(0.92, 0.86); }
+  // ground floors: shopfronts on shophouses, garage or door + window on houses
+  float shopFront = shop * ground;
+  float garage = house * ground * step(cellR, 0.38);
+  if (shopFront > 0.5) { w0 = vec2(0.03, 0.03); w1 = vec2(0.97, 0.74); }
+  if (garage > 0.5) { w0 = vec2(0.10, 0.0); w1 = vec2(0.90, 0.70); }
+  if (house * ground > 0.5 && garage < 0.5 && cellR < 0.62) { w0 = vec2(0.30, 0.0); w1 = vec2(0.62, 0.72); } // front door
+  float below = step(y, bh - 0.8) * isWall;
+  // malls / big-box retail: blank cladding above a glazed ground floor, with one glass band
+  float mall = shop * bigRoof;
+  float blank = house * step(0.74, cellR) * (1.0 - ground) + ind * step(0.4, cellR) + shed + mall * (1.0 - ground) * (1.0 - step(0.5, cid.y) * step(cid.y, 1.5));
+  float hasWin = below * (1.0 - blank) * (isWall);
+  vec2 aa = fwc * 0.8 + 1e-4;
+  float win = smoothstep(w0.x - aa.x, w0.x + aa.x, cf.x) * smoothstep(w1.x + aa.x, w1.x - aa.x, cf.x)
+            * smoothstep(w0.y - aa.y, w0.y + aa.y, cf.y) * smoothstep(w1.y + aa.y, w1.y - aa.y, cf.y);
+  float winArea = (w1.x - w0.x) * (w1.y - w0.y);
+  float opening = mix(winArea, win, lodW) * hasWin;
+  float doorM = garage + house * ground * step(cellR, 0.62) * (1.0 - garage) * step(cf.x, 0.62); // solid doors, not glass
+  float glassM = opening * (1.0 - clamp(garage + house * ground * (1.0 - garage) * step(cellR, 0.62), 0.0, 1.0));
+  // window frame / sill
+  vec2 fr0 = w0 - vec2(0.03, 0.04), fr1 = w1 + vec2(0.03, 0.02);
+  float frame = smoothstep(fr0.x - aa.x, fr0.x + aa.x, cf.x) * smoothstep(fr1.x + aa.x, fr1.x - aa.x, cf.x)
+              * smoothstep(fr0.y - aa.y, fr0.y + aa.y, cf.y) * smoothstep(fr1.y + aa.y, fr1.y - aa.y, cf.y) - win;
+  frame = max(frame, 0.0) * hasWin * lodW * (1.0 - glassT) * (1.0 - shopFront);
+
+  vec3 wc = base;
+  // large-scale paint fade and grime
+  wc *= 0.93 + 0.1 * vnoise(vec2(vWall.x * 0.08, y * 0.05) + seed);
+  // rain streaks under the roof line and below windows
+  float streak = smoothstep(0.52, 0.9, vnoise(vec2(vWall.x * 1.3 + seed, y * 0.045)));
+  wc *= 1.0 - 0.16 * streak * smoothstep(bh - 14.0, bh, y) * lodW;
+  float underWin = step(w0.x, cf.x) * step(cf.x, w1.x) * smoothstep(w0.y, w0.y - 0.35, cf.y) * hasWin * (1.0 - ground);
+  wc *= 1.0 - 0.10 * underWin * lodI * smoothstep(0.3, 0.8, vnoise(vec2(vWall.x * 3.0, y * 0.4)));
+  // plinth and street-level dirt
+  wc *= mix(0.72, 1.0, smoothstep(0.0, 0.5, y)) * mix(0.86, 1.0, smoothstep(0.4, 2.5, y));
+  // floor slab lines (towers, shophouses, public)
+  float slab = (1.0 - smoothstep(0.0, 0.07 + fwc.y, cf.y)) * (tower + shop + pub) * (1.0 - glassT) * below;
+  wc = mix(wc, wc * 1.08 + 0.02, slab * lodW);
+  // mall cladding panels
+  vec2 pnl = abs(fract(vec2(vWall.x / 2.4, y / 1.2)) - 0.5);
+  wc *= 1.0 - mall * (1.0 - ground) * 0.08 * lodI * step(0.46, max(pnl.x, pnl.y));
+  // corrugated cladding on sheds and industrial walls
+  wc *= 1.0 - (ind + shed) * 0.07 * lodI * (0.5 + 0.5 * sin(vWall.x * 6.2832 / 0.25));
+  // tower styles: glass curtain wall with mullions / residential with balconies
+  float mull = glassT * (1.0 - smoothstep(0.0, 0.04 + aa.x, min(cf.x, 1.0 - cf.x)));
+  float balcony = tower * (1.0 - glassT) * step(0.35, style) * below;
+  float balSlab = balcony * (1.0 - smoothstep(0.08, 0.1 + aa.y, cf.y));
+  float balRail = balcony * step(0.1, cf.y) * step(cf.y, 0.38) * step(0.06, cf.x) * step(cf.x, 0.94);
+  // signboards over shopfronts (fascia band above the ground floor)
+  float signY = shop * isWall * step(floorH * 0.80, y) * step(y, floorH * 1.05);
+  float sr = hash12(vec2(floor(vWall.x / 5.8), seed));
+  vec3 signC = sr < 0.25 ? vec3(0.62, 0.05, 0.04) : sr < 0.45 ? vec3(0.85, 0.62, 0.05) : sr < 0.6 ? vec3(0.04, 0.16, 0.45) : sr < 0.75 ? vec3(0.80, 0.80, 0.78) : sr < 0.88 ? vec3(0.06, 0.32, 0.12) : vec3(0.05, 0.05, 0.06);
+  float signText = step(0.5, vnoise(vec2(vWall.x * 2.2, y * 3.0) + sr * 30.0)) * step(0.2, fract(vWall.x / 5.8)) * step(fract(vWall.x / 5.8), 0.8);
+  signC = mix(signC, vec3(0.9, 0.88, 0.82) - signC * 0.6, signText * lodI * step(floorH * 0.85, y) * step(y, floorH * 1.0));
+  // parapet coping line
+  float coping = step(bh + 0.75, y) * isWall;
+
+  // ---- interior mapping behind the glass
+  vec3 room = vec3(0.0); float roomLight = 0.0;
+  float rr = hash12(cid * 2.17 + seed * 1.3);
+  if (lodI > 0.0 && glassM > 0.001) {
+    vec3 T = vec3(-N.z, 0.0, N.x);
+    vec3 d = vec3(dot(Vd, T), Vd.y, -dot(Vd, N));
+    d = sign(d + 1e-6) * max(abs(d), vec3(1e-4));
+    vec3 dim = vec3(bay, floorH, bay * (1.0 + rr * 0.6));
+    vec3 o3 = vec3(cf.x * bay, cf.y * floorH, 0.0);
+    vec3 tv = (step(0.0, d) * dim - o3) / d;
+    float tm = min(min(tv.x, tv.y), tv.z);
+    vec3 hp = o3 + d * tm;
+    vec3 wallP = mix(vec3(0.75, 0.70, 0.62), vec3(0.62, 0.68, 0.70), step(0.6, rr)) * (0.8 + 0.3 * fract(rr * 7.3));
+    vec3 floorP = mix(vec3(0.36, 0.24, 0.15), vec3(0.62, 0.60, 0.56), step(0.5, fract(rr * 3.1)));
+    vec3 ceilP = vec3(0.86, 0.85, 0.82);
+    room = tm == tv.y ? (d.y > 0.0 ? ceilP : floorP) : tm == tv.x ? wallP * 0.82 : wallP;
+    // furniture silhouettes against the back wall
+    float furn = step(tv.z - 1e-3, tm) * step(hp.y, floorH * (0.25 + 0.2 * fract(rr * 5.7))) * step(abs(hp.x / bay - 0.3 - 0.4 * fract(rr * 9.1)), 0.22);
+    room = mix(room, vec3(0.16, 0.13, 0.11), furn);
+    float art = step(tv.z - 1e-3, tm) * step(abs(hp.y / floorH - 0.6), 0.1) * step(abs(hp.x / bay - 0.5), 0.12) * step(0.5, fract(rr * 13.0));
+    room = mix(room, vec3(0.5, 0.35, 0.25), art);
+    room *= mix(1.0, 0.5, clamp(hp.z / dim.z, 0.0, 1.0));
+    roomLight = mix(0.55, 1.0, smoothstep(0.0, floorH, hp.y)); // ceiling lights
+    // curtains / blinds drawn in some rooms
+    float curtain = step(0.62, fract(rr * 17.0)) * step(cf.y, w0.y + (w1.y - w0.y) * (0.35 + 0.6 * fract(rr * 23.0)));
+    room = mix(room, mix(vec3(0.85, 0.78, 0.62), vec3(0.55, 0.62, 0.70), step(0.5, fract(rr * 29.0))), curtain * (1.0 - glassT * 0.5));
+  }
+  float roomAvg = 0.42;
+  room = mix(vec3(roomAvg * 0.75), room, lodI);
+
+  vec3 glassTint = mix(vec3(0.020, 0.030, 0.040), vec3(0.025, 0.055, 0.065), glassT);
+  vec3 glassCol = glassTint + room * 0.08;
+  wc = mix(wc, wc * 1.15 + 0.03, frame);                  // light window frames
+  wc = mix(wc, vec3(0.55, 0.56, 0.57) * (0.85 + 0.15 * step(0.5, fract(cf.y * 14.0))), garage * opening); // roller door ribs
+  wc = mix(wc, vec3(0.32, 0.22, 0.14), doorM * opening * (1.0 - garage));   // timber door
+  wc = mix(wc, glassCol, glassM);
+  wc = mix(wc, vec3(0.06, 0.07, 0.08), mull * 0.85);
+  wc = mix(wc, base * 1.1 + 0.03, balSlab * lodW);
+  wc = mix(wc, wc * 0.55 + vec3(0.02, 0.03, 0.035), balRail * lodW * 0.6);
+  wc = mix(wc, signC, signY);
+  wc = mix(wc, base * 1.12 + 0.02, coping);
+
+  // ================= roofs
+  vec2 ru = vWall;
+  float rf = length(fwidth(ru));
+  float rlodF = 1.0 - smoothstep(0.04, 0.16, rf);   // tiles
+  float rlodM = 1.0 - smoothstep(0.3, 1.4, rf);     // roof furniture
+  vec3 rc = base;
+  // clay tiles: courses up the slope, S-profile across, per-tile colour jitter, weathering at the eaves
+  float course = fract(ru.y / 0.33);
+  float tileX = ru.x / 0.27 + step(0.5, fract(ru.y / 0.66)) * 0.5;
+  float tid = hash12(vec2(floor(tileX), floor(ru.y / 0.33)) + seed);
+  vec3 tileC = rc * (0.86 + 0.24 * tid) * mix(0.70, 1.0, smoothstep(0.0, 0.35, course)) * (0.90 + 0.10 * sin(fract(tileX) * 6.2832));
+  float moss = smoothstep(0.55, 0.85, vnoise(vec2(ru.x * 0.6, ru.y * 0.25) + seed)) * smoothstep(3.0, 0.0, ru.y);
+  tileC = mix(tileC, rc * vec3(0.55, 0.55, 0.48), moss * 0.45);
+  // mid range: tiles unresolved, keep a soft course banding, patchy fading and dark weathering
+  vec3 tileFar = rc * (0.90 + 0.10 * vnoise(ru * vec2(0.35, 0.9) + seed)) * (1.0 - 0.18 * smoothstep(0.55, 0.9, vnoise(ru * vec2(0.5, 0.12) + seed * 1.3)));
+  tileFar *= 0.95 + 0.07 * sin(ru.y * 6.2832 / 0.33) * (1.0 - smoothstep(0.16, 0.4, rf));
+  // corrugated metal: ribs down the slope / along the roof
+  float rib = 0.5 + 0.5 * sin(ru.x * 6.2832 / 0.2);
+  vec3 metalC = rc * (0.88 + 0.12 * rib * rlodF) * (0.92 + 0.12 * vnoise(ru * vec2(0.05, 0.5) + seed));
+  metalC *= 1.0 - 0.12 * smoothstep(0.6, 0.9, vnoise(ru * 0.15 + seed)) ; // rust / dirt patches
+  float seam = (1.0 - smoothstep(0.0, 0.03 + rf, abs(fract(ru.x / 1.0) - 0.5) * 1.0 - 0.47)) ;
+  // concrete flat roof: waterproofing patches, ponding stains, joints
+  vec3 concC = rc * (0.88 + 0.16 * vnoise(ru * 0.35 + seed)) * (1.0 - 0.12 * smoothstep(0.55, 0.8, vnoise(ru * 0.09 + seed * 3.0)));
+  vec2 jt = abs(fract(ru / 6.0) - 0.5) * 6.0;
+  concC *= 1.0 - 0.10 * rlodF * (1.0 - smoothstep(0.0, 0.05 + rf, min(jt.x, jt.y)));
+  // rooftop furniture on concrete roofs. Small / medium roofs: a water tank (orange or blue), AC
+  // condensers and the odd solar heater, sized in metres. Large roofs: rows of big HVAC units.
+  float gs = mix(4.5, 11.0, bigRoof);
+  vec2 gc = ru / gs; vec2 gi = floor(gc), gf = (fract(gc) - 0.5) * gs;   // gf in metres from the cell centre
+  float gr = hash12(gi + seed * 0.71);
+  vec2 sh = vec2(0.35, -0.28);
+  float pT = mix(0.10, 0.0, bigRoof), pA = mix(0.22, 0.30, bigRoof), pS = mix(0.26, 0.30, bigRoof);
+  float tank = step(gr, pT) * (1.0 - smoothstep(0.62, 0.66 + rf, length(gf)));
+  float tankSh = step(gr, pT) * (1.0 - smoothstep(0.62, 0.9, length(gf - sh)));
+  vec3 tankC = fract(gr * 37.0) < 0.65 ? vec3(0.72, 0.28, 0.05) : vec3(0.07, 0.20, 0.50);
+  tankC *= 0.72 + 0.38 * smoothstep(0.6, -0.4, dot(gf, vec2(0.7, -0.7)));
+  vec2 acHalf = mix(vec2(0.45, 0.32), vec2(2.4, 1.3), bigRoof);
+  float acIn = step(pT, gr) * step(gr, pA);
+  float acu = acIn * step(abs(gf.x), acHalf.x) * step(abs(gf.y), acHalf.y);
+  float acuSh = acIn * step(abs(gf.x - sh.x), acHalf.x + 0.1) * step(abs(gf.y - sh.y), acHalf.y + 0.1);
+  vec2 fq = mix(gf - vec2(0.15, 0.0), vec2(mod(gf.x + 2.4, 1.6) - 0.8, gf.y), bigRoof);
+  float fan = acu * (1.0 - smoothstep(mix(0.17, 0.5, bigRoof), mix(0.21, 0.56, bigRoof), length(fq)));
+  float solar = step(pA, gr) * step(gr, pS) * (1.0 - bigRoof) * step(abs(gf.x), 1.0) * step(abs(gf.y), 0.55);
+  vec3 furn = concC;
+  furn = mix(furn, furn * 0.55, max(tankSh, acuSh) * 0.8);
+  furn = mix(furn, vec3(0.70, 0.70, 0.68), acu);
+  furn = mix(furn, vec3(0.10, 0.10, 0.11), fan);
+  furn = mix(furn, vec3(0.04, 0.07, 0.14) + 0.05 * step(0.5, fract(gf.x * 3.0)), solar);
+  furn = mix(furn, tankC, tank);
+  float furnK = rlodM * (house + shop + pub + tower * 0.6) * (1.0 - isPlant);
+  concC = mix(concC, furn, furnK);
+  // metal flat roofs get translucent skylight strips
+  float sky = step(0.5, hash12(vec2(floor(ru.x / 7.0), seed))) * step(abs(fract(ru.x / 7.0) - 0.5), 0.07) * (ind + shed);
+  metalC = mix(metalC, vec3(0.62, 0.66, 0.68), sky * rlodM * 0.8);
+  vec3 roofCol = rmat < 0.5 ? mix(tileFar, tileC, rlodF) : rmat < 1.5 ? metalC : concC;
+  roofCol *= 1.0 - 0.10 * smoothstep(0.6, 0.9, vnoise(ru * 0.04 + seed)); // large-scale weathering
+
+  // ================= plant rooms: louvres
+  vec3 pc = base * (1.0 - 0.15 * step(0.5, fract(y / 0.25)) * step(fract(vWall.x / 3.0), 0.6) * lodI);
+
+  col = wc * isWall + roofCol * (isFlat + isPitch) + base * isTrim + pc * isPlant;
+  diffuseColor.rgb = col;
+`;
+
+const BLD_EMISSIVE = /* glsl */ `
+  // ---- glass: sky reflection by day
+  float fres = 0.04 + 0.96 * pow(1.0 - max(dot(-Vd, N), 0.0), 5.0);
+  vec3 Rv = reflect(Vd, N);
+  vec3 skyR = mix(uSkyHor, uSkyTop, pow(clamp(Rv.y, 0.0, 1.0), 0.5));
+  totalEmissiveRadiance += skyR * (0.05 + 0.6 * fres) * mix(0.6, 1.0, glassT) * glassM * isWall * (1.0 - uNight * 0.92);
+  if (uNight > 0.001) {
+    float litFrac = clamp(mix(mix(0.34, 0.52, shop), 0.48, tower) * mix(1.0, 0.65, step(3.5, kind)) * uLitScale, 0.0, 0.95);
+    float lit = step(fract(rr * 3.7 + cellR * 0.3), litFrac);
+    vec3 warm = mix(vec3(1.0, 0.70, 0.40), vec3(1.0, 0.86, 0.66), fract(rr * 5.0));
+    vec3 lcol = mix(warm, vec3(0.78, 0.88, 1.0), step(0.80, fract(rr * 11.0)) * mix(0.35, 1.0, max(tower, shop)));
+    float inten = 0.55 + 1.5 * fract(rr * 19.0) * fract(rr * 19.0);
+    vec3 eNear = room * roomLight * lcol * lit * inten * 1.6;
+    vec3 eFar = lcol * litFrac * (0.35 + 0.4 * lodW) * 0.55;
+    vec3 eWin = mix(eFar * winArea, eNear * glassM, lodI) * hasWin;
+    eWin = mix(eWin, lcol * lit * inten * 0.9 * win * hasWin, lodW * (1.0 - lodI) * (1.0 - shopFront) );
+    // shopfronts: bright display windows (some shuttered), glowing signboards
+    float shut = step(0.7, hash12(vec2(floor(vWall.x / 5.8), seed + 4.0)));
+    vec3 eShop = shopFront * glassM * (1.0 - shut) * vec3(1.0, 0.80, 0.58) * (0.25 + room * 1.1) * uLitScale;
+    vec3 eSign = signY * signC * (1.3 + 0.8 * signText) * step(0.3, sr);
+    // crown lighting on tall towers
+    float cr = fract(seed * 0.618);
+    vec3 crown = mix(vec3(0.45, 0.85, 1.0), mix(vec3(1.0, 0.78, 0.45), vec3(1.0), step(0.75, cr)), step(0.45, cr));
+    vec3 eCrown = crown * isWall * tower * step(55.0, bh) * smoothstep(bh + 0.2, bh + 0.8, y) * 2.4;
+    // street light washing the lower walls, a little sky glow on roofs
+    vec3 lampC = vec3(1.0, 0.70, 0.42);
+    vec3 eSpill = diffuseColor.rgb * lampC * (site.g * 2.2 + site.g * site.g * 2.5) * exp(-y / 9.0) * isWall;
+    vec3 eRoof = diffuseColor.rgb * vec3(0.9, 0.7, 0.5) * site.g * 0.25 * (isFlat + isPitch);
+    totalEmissiveRadiance += (eWin * mix(1.35, 0.85, tower) + eShop + eSign + eCrown * 0.7 + eSpill + eRoof) * uNight;
+  }
+`;
+
+function makeMaterial(env, site) {
   const U = env.uniforms;
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0.0 });
   mat.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, { uNight: U.uNight, uLitScale: U.uLitScale, uTime: U.uTime });
+    Object.assign(sh.uniforms, site.uniforms, { uNight: U.uNight, uLitScale: U.uLitScale, uTime: U.uTime, uSkyTop: U.uSkyTop, uSkyHor: U.uSkyHor });
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 aB; varying vec2 vWall; varying vec4 vB; varying float vNy;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWall = uv; vB = aB; vNy = normal.y;');
+      .replace('#include <common>', '#include <common>\nattribute vec4 aB; attribute vec2 aP; varying vec2 vWall; varying vec4 vB; varying vec2 vP; varying vec3 vWPos; varying vec3 vWN;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWall = uv; vB = aB; vP = aP; vWN = normal; vWPos = (modelMatrix * vec4(position, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec2 vWall; varying vec4 vB; varying float vNy; uniform float uNight, uLitScale, uTime;\n${NOISE}`)
-      .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
-        float isWall = step(abs(vNy), 0.5);
-        float seed = vB.x * 255.0, kind = floor(vB.y * 5.0 + 0.5), bh = vB.z * 255.0;
-        float tower = step(1.5, kind) * step(kind, 2.5), shop = step(0.5, kind) * step(kind, 1.5), shed = step(2.5, kind) * step(kind, 3.5);
-        float bay = mix(mix(2.9, 4.4, shop), 3.3, tower), floorH = mix(3.3, 3.5, tower);
-        vec2 cell = vec2(vWall.x / bay + seed * 0.37, vWall.y / floorH);
-        vec2 cid = floor(cell), cf = fract(cell), fw = fwidth(cell);
-        float lod = 1.0 - smoothstep(0.3, 1.0, max(fw.x, fw.y));
-        vec2 w0 = mix(vec2(0.22, 0.30), vec2(0.07, 0.16), tower), w1 = mix(vec2(0.78, 0.80), vec2(0.93, 0.86), tower);
-        vec2 aa = fw * 0.7 + 1e-4;
-        float win = smoothstep(w0.x - aa.x, w0.x + aa.x, cf.x) * smoothstep(w1.x + aa.x, w1.x - aa.x, cf.x)
-                  * smoothstep(w0.y - aa.y, w0.y + aa.y, cf.y) * smoothstep(w1.y + aa.y, w1.y - aa.y, cf.y);
-        float hasWin = isWall * step(kind, 4.5) * step(vWall.y, bh - 1.3) * mix(1.0, step(0.72, hash12(cid + seed)), shed);
-        float winArea = (w1.x - w0.x) * (w1.y - w0.y) * hasWin * mix(1.0, 0.28, shed);
-        float winVis = mix(winArea, win * hasWin, lod);
-        float wr = hash12(cid * 1.31 + seed * 3.7);
-        vec3 glass = mix(vec3(0.045, 0.075, 0.11), vec3(0.11, 0.18, 0.25), wr);
-        diffuseColor.rgb = mix(diffuseColor.rgb, glass, winVis * mix(0.82, 0.9, tower));
-        // contact shading towards the street, soft floor banding on towers
-        diffuseColor.rgb *= mix(1.0, mix(0.66, 1.0, smoothstep(0.0, 10.0, vWall.y)), isWall);
-        diffuseColor.rgb *= 1.0 - (1.0 - isWall) * 0.10 * vnoise(vWall * 0.35 + seed);`)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.22, winVis * lod);')
-      .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
-        if (uNight > 0.001) {
-          float r2 = hash12(cid * 2.17 + seed * 1.3);
-          float litFrac = clamp(mix(mix(0.36, 0.55, shop), 0.5, tower) * mix(1.0, 0.7, step(3.5, kind)) * uLitScale, 0.0, 0.95);
-          float lit = step(wr, litFrac);
-          vec3 warm = mix(vec3(1.0, 0.66, 0.32), vec3(1.0, 0.84, 0.60), r2);
-          vec3 wcol = mix(warm, vec3(0.70, 0.86, 1.0), step(0.80, r2) * mix(0.35, 1.0, max(tower, shop)));
-          vec3 eWin = mix(vec3(1.0, 0.80, 0.56) * winArea * litFrac * 0.95, wcol * win * hasWin * lit * (0.35 + 1.9 * r2 * r2), lod);
-          // shopfront band at street level
-          float sr = hash12(vec2(floor(vWall.x / 7.0), seed));
-          vec3 signC = mix(vec3(1.0, 0.80, 0.55), 0.55 + 0.45 * cos(6.2832 * (sr + vec3(0.0, 0.33, 0.67))), step(0.6, sr) * 0.7);
-          vec3 eShop = signC * shop * isWall * smoothstep(4.4, 3.4, vWall.y) * smoothstep(0.2, 1.0, vWall.y) * (0.5 + 0.9 * sr);
-          // crown line on tall towers
-          float cr = fract(seed * 0.618);
-          vec3 crown = mix(vec3(0.45, 0.85, 1.0), mix(vec3(1.0, 0.78, 0.45), vec3(1.0, 1.0, 1.0), step(0.75, cr)), step(0.45, cr));
-          vec3 eCrown = crown * isWall * tower * step(55.0, bh) * smoothstep(bh - 2.4, bh - 1.4, vWall.y) * 2.6;
-          totalEmissiveRadiance += vec3(1.0, 0.68, 0.40) * (1.0 - isWall) * 0.010 * uNight * step(kind, 2.5);
-          totalEmissiveRadiance += (eWin * mix(1.7, 0.85, tower) + eShop * 0.9 + eCrown * 0.7) * uNight;
-        }`);
+      .replace('#include <common>', `#include <common>\nvarying vec2 vWall; varying vec4 vB; varying vec2 vP; varying vec3 vWPos; varying vec3 vWN;
+        uniform float uNight, uLitScale, uTime; uniform vec3 uSkyTop, uSkyHor;\n${NOISE}\n${SITE_GLSL}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${BLD_COLOR}`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(mix(roughnessFactor, 0.55, (isPitch + isFlat) * step(0.5, rmat) * step(rmat, 1.5)), 0.12, glassM);')
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${BLD_EMISSIVE}`);
   };
   return mat;
 }

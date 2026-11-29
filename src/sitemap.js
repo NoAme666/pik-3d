@@ -31,7 +31,7 @@ export function createSite(data, res = 4096) {
   return site;
 }
 
-export function bakeSite(renderer, site, { buildings, roads, land }) {
+export function bakeSite(renderer, site, { buildings, roads, land, water = [] }) {
   const { res, L, cx, cz } = site;
   const cam = new THREE.OrthographicCamera(-L / 2, L / 2, L / 2, -L / 2, 1, 6000);
   cam.position.set(cx, 3000, cz); cam.up.set(0, 0, -1); cam.lookAt(cx, 0, cz); cam.updateMatrixWorld();
@@ -56,6 +56,9 @@ export function bakeSite(renderer, site, { buildings, roads, land }) {
     }
   };
   draw(land, solid('0.0, 0.0, 1.0, 1.0'));
+  // inland water punches the land back out (so b/a and the "land" mask bit mean dry land)
+  const clearMat = new THREE.ShaderMaterial({ vertexShader: VS, fragmentShader: 'void main(){ gl_FragColor = vec4(0.0); }', blending: THREE.NoBlending, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+  draw(water, clearMat);
   draw(roads, roadMat);
   draw(buildings, solid('1.0, 0.0, 0.0, 0.0'));
 

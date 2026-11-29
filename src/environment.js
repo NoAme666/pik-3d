@@ -6,8 +6,10 @@ import { NOISE } from './glsl.js';
 const c = (hex) => new THREE.Color(hex);
 // Keyframes over sun elevation e = sin(altitude). Colours are authored in sRGB.
 const KEYS = [
-  { e: -0.40, top: c('#040817'), hor: c('#101b38'), fog: c('#0b1428'), sun: c('#a9bcff'), sunI: 0.85, hemiSky: c('#2f4276'), hemiGnd: c('#0a0d18'), hemiI: 1.0, cloud: c('#111a2e'), water: c('#061022'), dens: 2.6e-5, expo: 1.0, glow: 0.0 },
-  { e: -0.12, top: c('#0b1436'), hor: c('#2f3364'), fog: c('#1c2244'), sun: c('#a9bcff'), sunI: 0.7, hemiSky: c('#46568f'), hemiGnd: c('#0e1020'), hemiI: 1.35, cloud: c('#2f2f56'), water: c('#0a1428'), dens: 2.8e-5, expo: 1.0, glow: 0.15 },
+  // night: moonlight and sky fill kept low, so the city is read through its own lights (street-light
+  // spill from the site map, windows, traffic) instead of a blue-grey wash over everything
+  { e: -0.40, top: c('#03060f'), hor: c('#0c1326'), fog: c('#080d1a'), sun: c('#8fa3dc'), sunI: 0.20, hemiSky: c('#22305a'), hemiGnd: c('#06070b'), hemiI: 0.30, cloud: c('#0e1424'), water: c('#040a16'), dens: 2.6e-5, expo: 1.05, glow: 0.0 },
+  { e: -0.12, top: c('#0a1232'), hor: c('#2a2d58'), fog: c('#171c3a'), sun: c('#9fb2ee'), sunI: 0.32, hemiSky: c('#3a4677'), hemiGnd: c('#0c0d18'), hemiI: 0.62, cloud: c('#2a2a4e'), water: c('#081224'), dens: 2.8e-5, expo: 1.02, glow: 0.15 },
   { e: -0.01, top: c('#253a78'), hor: c('#f0855a'), fog: c('#a8707a'), sun: c('#ff7f48'), sunI: 1.6, hemiSky: c('#9a8fb8'), hemiGnd: c('#4a3634'), hemiI: 1.7, cloud: c('#ff9f84'), water: c('#15304f'), dens: 3.2e-5, expo: 1.0, glow: 1.0 },
   { e: 0.13, top: c('#3a72c0'), hor: c('#ffcf9c'), fog: c('#e6c4a4'), sun: c('#ffb877'), sunI: 3.9, hemiSky: c('#c4c4de'), hemiGnd: c('#7d6a55'), hemiI: 1.75, cloud: c('#fff0dd'), water: c('#175577'), dens: 2.8e-5, expo: 0.95, glow: 1.0 },
   { e: 0.45, top: c('#2468c8'), hor: c('#b5d6f1'), fog: c('#c3daee'), sun: c('#fff1da'), sunI: 4.1, hemiSky: c('#c0d9ff'), hemiGnd: c('#8d8777'), hemiI: 1.4, cloud: c('#ffffff'), water: c('#14608a'), dens: 2.2e-5, expo: 0.9, glow: 0.7 },
