@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PIK Command Center · 3D Base</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div id="labels"></div>
+  <div class="vignette"></div>
+
+  <header class="hud brand">
+    <div class="brand-mark"><i></i><i></i><i></i></div>
+    <div>
+      <h1>PIK <b>COMMAND CENTER</b></h1>
+      <p>Pantai Indah Kapuk · PIK 2 &nbsp;|&nbsp; 三维数字底座</p>
+    </div>
+  </header>
+
+  <aside class="hud clock">
+    <div class="clock-time" id="wibTime">--:--:--</div>
+    <div class="clock-meta"><span id="wibDate">—</span><span class="tag">WIB · UTC+7</span></div>
+  </aside>
+
+  <nav class="hud views" id="views"><h2>视角 <small>VIEWS</small></h2></nav>
+
+  <aside class="hud layers" id="layers"><h2>图层 <small>LAYERS</small></h2></aside>
+
+  <footer class="hud timebar">
+    <div class="tb-now">
+      <div class="tb-clock" id="sceneTime">16:30</div>
+      <div class="tb-phase" id="scenePhase">白天</div>
+    </div>
+    <div class="tb-main">
+      <div class="tb-track">
+        <input type="range" id="timeSlider" min="0" max="24" step="0.01" value="16.5" aria-label="场景时间" />
+        <div class="tb-ticks"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+      </div>
+      <div class="tb-chips" id="timeChips">
+        <button data-t="6.2">清晨</button>
+        <button data-t="11">白天</button>
+        <button data-t="17.55">黄昏</button>
+        <button data-t="20.5">夜晚</button>
+        <span class="sep"></span>
+        <button data-mode="live" title="跟随雅加达当前时间">实时</button>
+        <button data-mode="cycle" title="24 小时光影流转">流转</button>
+        <button data-mode="orbit" title="镜头自动环绕">环绕</button>
+      </div>
+    </div>
+  </footer>
+
+  <div class="hud status">
+    <span id="coords">—</span>
+    <span id="stats"></span>
+    <span id="fps"></span>
+    <span class="attr">© OpenStreetMap contributors</span>
+  </div>
+
+  <button class="hud compass" id="compass" title="正北朝上"><svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="21" /><path class="n" d="M24 6 30 24H18z" /><path class="s" d="M24 42 18 24h12z" /></svg><span>N</span></button>
+
+  <div id="loading">
+    <div class="ld-box">
+      <div class="brand-mark big"><i></i><i></i><i></i></div>
+      <h1>PIK <b>COMMAND CENTER</b></h1>
+      <p id="ldStage">正在加载场景数据…</p>
+      <div class="ld-bar"><i id="ldBar"></i></div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
