@@ -346,6 +346,10 @@ const BLD_COLOR = /* glsl */ `
   float ind = step(2.5, kind) * step(kind, 3.5), pub = step(3.5, kind) * step(kind, 4.5), shed = step(4.5, kind);
   float style = hash12(vec2(seed, seed2 + 3.0));
   float glassT = tower * step(0.55, style);
+  // per-building glass tint (blue / green / silver / bronze coated glass) and accent colour
+  float tintR = fract(seed * 0.618 + seed2 * 0.137);
+  vec3 tintC = tintR < 0.34 ? vec3(0.50, 0.70, 0.95) : tintR < 0.6 ? vec3(0.55, 0.82, 0.80) : tintR < 0.8 ? vec3(0.80, 0.86, 0.95) : vec3(0.92, 0.74, 0.50);
+  vec3 accentC = tintR < 0.25 ? vec3(0.36, 0.17, 0.11) : tintR < 0.5 ? vec3(0.13, 0.14, 0.16) : tintR < 0.75 ? vec3(0.42, 0.35, 0.27) : vec3(0.10, 0.18, 0.27);
   vec3 base = diffuseColor.rgb;
   vec3 col = base;
   vec3 N = normalize(vWN);
@@ -365,7 +369,9 @@ const BLD_COLOR = /* glsl */ `
   float cellR = hash12(cid + seed * 1.7);
   float ground = 1.0 - step(1.0, cid.y);
   vec2 w0 = vec2(0.22, 0.30), w1 = vec2(0.78, 0.80);
-  if (glassT > 0.5) { w0 = vec2(0.04, 0.10); w1 = vec2(0.96, 0.95); }
+  float ribbon = tower * (1.0 - glassT) * step(style, 0.18);
+  if (glassT > 0.5) { w0 = vec2(0.03, 0.27); w1 = vec2(0.97, 0.98); }      // vision glass above a spandrel panel
+  else if (ribbon > 0.5) { w0 = vec2(-0.05, 0.30); w1 = vec2(1.05, 0.80); } // continuous ribbon windows
   else if (tower > 0.5) { w0 = vec2(0.10, 0.16); w1 = vec2(0.90, 0.84); }
   else if (shop > 0.5) { w0 = vec2(0.12, 0.26); w1 = vec2(0.88, 0.80); }
   else if (pub > 0.5) { w0 = vec2(0.16, 0.28); w1 = vec2(0.84, 0.78); }
@@ -379,7 +385,17 @@ const BLD_COLOR = /* glsl */ `
   float below = step(y, bh - 0.8) * isWall;
   // malls / big-box retail: blank cladding above a glazed ground floor, with one glass band
   float mall = shop * bigRoof;
-  float blank = house * step(0.74, cellR) * (1.0 - ground) + ind * step(0.4, cellR) + shed + mall * (1.0 - ground) * (1.0 - step(0.5, cid.y) * step(cid.y, 1.5));
+  // mall facades are cut into ~26 m segments: full-height glazed atria, billboards, plain cladding
+  float segX = vWall.x / 26.0, segR = hash12(vec2(floor(segX), seed + 21.0)), segF = fract(segX);
+  float atr = mall * step(segR, 0.22) * step(0.12, segF) * step(segF, 0.88) * step(y, bh - 1.6);
+  if (atr > 0.5) { w0 = vec2(0.02, 0.03); w1 = vec2(0.98, 0.97); }
+  float cw = max(glassT, atr);   // curtain-wall glazing
+  // concrete towers: solid accent piers, a windowless crown, a glazed lobby
+  float towerPier = tower * (1.0 - glassT) * step(hash12(vec2(cid.x, seed + 5.0)), 0.16) * (1.0 - ground);
+  float towerTop = tower * step(bh - floorH * 1.15, y);
+  if (tower * ground > 0.5) { w0 = vec2(0.03, 0.03); w1 = vec2(0.97, 0.80); }
+  float blank = house * step(0.74, cellR) * (1.0 - ground) + ind * step(0.4, cellR) + shed + mall * (1.0 - atr) * (1.0 - ground) * (1.0 - step(0.5, cid.y) * step(cid.y, 1.5));
+  blank = min(1.0, blank + towerPier + towerTop);
   float hasWin = below * (1.0 - blank) * (isWall);
   vec2 aa = fwc * 0.8 + 1e-4;
   float win = smoothstep(w0.x - aa.x, w0.x + aa.x, cf.x) * smoothstep(w1.x + aa.x, w1.x - aa.x, cf.x)
@@ -392,12 +408,12 @@ const BLD_COLOR = /* glsl */ `
   vec2 fr0 = w0 - vec2(0.03, 0.04), fr1 = w1 + vec2(0.03, 0.02);
   float frame = smoothstep(fr0.x - aa.x, fr0.x + aa.x, cf.x) * smoothstep(fr1.x + aa.x, fr1.x - aa.x, cf.x)
               * smoothstep(fr0.y - aa.y, fr0.y + aa.y, cf.y) * smoothstep(fr1.y + aa.y, fr1.y - aa.y, cf.y) - win;
-  frame = max(frame, 0.0) * hasWin * lodW * (1.0 - glassT) * (1.0 - shopFront);
+  frame = max(frame, 0.0) * hasWin * lodW * (1.0 - cw) * (1.0 - shopFront);
   // glazing bars: a centre mullion and a transom in ordinary windows
   vec2 wq = (cf - w0) / (w1 - w0);
   vec2 barW = vec2(0.035 / bay, 0.035 / floorH) / (w1 - w0);
   float bars = max(1.0 - smoothstep(barW.x, barW.x + aa.x * 2.0, abs(wq.x - 0.5)), 1.0 - smoothstep(barW.y, barW.y + aa.y * 2.0, abs(wq.y - 0.68)));
-  bars *= lodI * (1.0 - glassT) * (1.0 - shopFront) * (1.0 - ind);
+  bars *= lodI * (1.0 - cw) * (1.0 - shopFront) * (1.0 - ind) * (1.0 - ribbon) * (1.0 - tower * ground);
   glassM *= 1.0 - bars;
 
   vec3 wc = base;
@@ -410,6 +426,14 @@ const BLD_COLOR = /* glsl */ `
   wc *= 1.0 - 0.10 * underWin * lodI * smoothstep(0.3, 0.8, vnoise(vec2(vWall.x * 3.0, y * 0.4)));
   // plinth and street-level dirt
   wc *= mix(0.72, 1.0, smoothstep(0.0, 0.5, y)) * mix(0.86, 1.0, smoothstep(0.4, 2.5, y));
+  // curtain-wall towers: what is not vision glass is a tinted spandrel panel, not paint
+  wc = mix(wc, tintC * 0.11 + 0.015, glassT * below);
+  // concrete towers: accent piers, a crown band, darker stone on the podium floors
+  wc = mix(wc, accentC * (0.9 + 0.2 * vnoise(vec2(vWall.x * 0.3, y * 0.05))), towerPier * below * 0.9);
+  wc = mix(wc, mix(wc * 0.82, accentC, 0.55), towerTop * (1.0 - glassT) * isWall * step(y, bh));
+  wc *= 1.0 - 0.20 * tower * (1.0 - glassT) * step(cid.y, 2.5) * isWall;
+  // mall cladding changes tone from bay to bay
+  wc *= 1.0 - mall * (1.0 - ground) * 0.17 * step(0.55, hash12(vec2(floor(vWall.x / 13.0), seed + 2.0)));
   // floor slab lines (towers, shophouses, public)
   float slab = (1.0 - smoothstep(0.0, 0.07 + fwc.y, cf.y)) * (tower + shop + pub) * (1.0 - glassT) * below;
   wc = mix(wc, wc * 1.08 + 0.02, slab * lodW);
@@ -419,10 +443,18 @@ const BLD_COLOR = /* glsl */ `
   // corrugated cladding on sheds and industrial walls
   wc *= 1.0 - (ind + shed) * 0.07 * lodI * (0.5 + 0.5 * sin(vWall.x * 6.2832 / 0.25));
   // tower styles: glass curtain wall with mullions / residential with balconies
-  float mull = glassT * (1.0 - smoothstep(0.0, 0.04 + aa.x, min(cf.x, 1.0 - cf.x)));
+  float mull = cw * (1.0 - smoothstep(0.0, 0.04 + aa.x, min(cf.x, 1.0 - cf.x)));
+  mull = max(mull, atr * lodI * (1.0 - smoothstep(0.0, 0.012 + aa.x, abs(fract(cf.x * 3.0) - 0.5) - 0.48)));
   float balcony = tower * (1.0 - glassT) * step(0.35, style) * below;
   float balSlab = balcony * (1.0 - smoothstep(0.08, 0.1 + aa.y, cf.y));
   float balRail = balcony * step(0.1, cf.y) * step(cf.y, 0.38) * step(0.06, cf.x) * step(cf.x, 0.94);
+  wc *= 1.0 - 0.20 * balcony * (1.0 - blank) * smoothstep(0.70, 0.98, cf.y) * lodW;   // shade under the slab above
+  // billboards on mall segments
+  float bbH = min(7.0, bh - floorH * 1.25 - 2.0);
+  float bb = mall * isWall * step(0.22, segR) * step(segR, 0.52) * step(0.2, segF) * step(segF, 0.8) * step(floorH * 1.25, y) * step(y, floorH * 1.25 + bbH) * step(2.5, bbH);
+  float bbR = fract(segR * 13.7);
+  vec3 bbC = bbR < 0.2 ? vec3(0.55, 0.05, 0.05) : bbR < 0.4 ? vec3(0.04, 0.14, 0.40) : bbR < 0.6 ? vec3(0.80, 0.55, 0.05) : bbR < 0.8 ? vec3(0.05, 0.05, 0.06) : vec3(0.75, 0.75, 0.72);
+  bbC = mix(bbC, vec3(0.90, 0.88, 0.84) - bbC * 0.5, 0.85 * smoothstep(0.50, 0.56, vnoise(vec2(vWall.x * 0.33, y * 0.45) + segR * 40.0)));
   // signboards over shopfronts (fascia band above the ground floor)
   float signY = shop * isWall * step(floorH * 0.80, y) * step(y, floorH * 1.05);
   float sr = hash12(vec2(floor(vWall.x / 5.8), seed));
@@ -460,12 +492,12 @@ const BLD_COLOR = /* glsl */ `
     roomLight += step(tv.y - 1e-3, tm) * step(0.0, d.y) * 2.5 * (1.0 - smoothstep(0.15, 0.55, lampD));
     // curtains / blinds drawn in some rooms
     float curtain = step(0.62, fract(rr * 17.0)) * step(cf.y, w0.y + (w1.y - w0.y) * (0.35 + 0.6 * fract(rr * 23.0)));
-    room = mix(room, mix(vec3(0.85, 0.78, 0.62), vec3(0.55, 0.62, 0.70), step(0.5, fract(rr * 29.0))), curtain * (1.0 - glassT * 0.5));
+    room = mix(room, mix(vec3(0.85, 0.78, 0.62), vec3(0.55, 0.62, 0.70), step(0.5, fract(rr * 29.0))), curtain * (1.0 - cw * 0.6));
   }
   float roomAvg = 0.42;
   room = mix(vec3(roomAvg * 0.75), room, lodR);
 
-  vec3 glassTint = mix(vec3(0.020, 0.030, 0.040), vec3(0.025, 0.055, 0.065), glassT);
+  vec3 glassTint = mix(vec3(0.020, 0.030, 0.040), tintC * 0.07, cw);
   vec3 glassCol = glassTint + room * 0.26;
   // houses: string course between storeys, downpipes, wall-mounted AC condensers under the windows
   float strC = house * below * step(0.5, cid.y) * (1.0 - smoothstep(0.0, 0.045 + fwc.y, cf.y));
@@ -490,6 +522,7 @@ const BLD_COLOR = /* glsl */ `
   wc = mix(wc, base * 1.1 + 0.03, balSlab * lodW);
   wc = mix(wc, wc * 0.55 + vec3(0.02, 0.03, 0.035), balRail * lodW * 0.6);
   wc = mix(wc, signC, signY);
+  wc = mix(wc, bbC, bb);
   wc = mix(wc, base * 1.12 + 0.02, coping);
 
   // ================= roofs
@@ -519,6 +552,8 @@ const BLD_COLOR = /* glsl */ `
   vec3 concC = rc * (0.88 + 0.16 * vnoise(ru * 0.35 + seed)) * (1.0 - 0.12 * smoothstep(0.55, 0.8, vnoise(ru * 0.09 + seed * 3.0)));
   vec2 jt = abs(fract(ru / 6.0) - 0.5) * 6.0;
   concC *= 1.0 - 0.10 * rlodF * (1.0 - smoothstep(0.0, 0.05 + rf, min(jt.x, jt.y)));
+  // big roofs are grey membrane, not white paint; malls get glazed skylight strips
+  concC *= (tower > 0.5 || szc > 1.5 ? 0.70 : szc > 0.5 ? 0.86 : 1.0) * (0.92 + 0.16 * bigRoof * vnoise(ru * 0.02 + seed));
   // rooftop furniture on concrete roofs. Small / medium roofs: a water tank (orange or blue), AC
   // condensers and the odd solar heater, sized in metres. Large roofs: rows of big HVAC units.
   float gs = mix(4.5, 11.0, bigRoof);
@@ -545,6 +580,10 @@ const BLD_COLOR = /* glsl */ `
   furn = mix(furn, tankC, tank);
   float furnK = rlodM * (house + shop + pub + tower * 0.6) * (1.0 - isPlant);
   concC = mix(concC, furn, furnK);
+  float sklRow = floor(ru.y / 38.0);
+  float skl = mall * step(0.4, hash12(vec2(sklRow, seed + 7.0))) * step(abs(fract(ru.y / 38.0) - 0.5), 0.07) * step(0.35, vnoise(vec2(ru.x / 50.0, sklRow * 7.0) + seed));
+  vec3 sklC = vec3(0.09, 0.15, 0.21) * (0.75 + 0.45 * step(0.08, fract(ru.x / 1.8)) * rlodF);
+  concC = mix(concC, sklC, skl * (1.0 - smoothstep(2.0, 8.0, rf)) * isFlat);
   // metal flat roofs get translucent skylight strips
   float sky = step(0.5, hash12(vec2(floor(ru.x / 7.0), seed))) * step(abs(fract(ru.x / 7.0) - 0.5), 0.07) * (ind + shed);
   metalC = mix(metalC, vec3(0.62, 0.66, 0.68), sky * rlodM * 0.8);
@@ -580,14 +619,20 @@ const BLD_EMISSIVE = /* glsl */ `
   // ---- glass: sky reflection by day
   float fres = 0.04 + 0.96 * pow(1.0 - max(dot(-Vd, N), 0.0), 5.0);
   vec3 Rv = reflect(Vd, N);
+  float panelJ = hash12(cid * 3.1 + seed) - 0.5;   // curtain-wall panels are never quite coplanar
+  Rv.y += panelJ * 0.09 * cw;
   vec3 skyR = mix(uSkyHor, uSkyTop, pow(clamp(Rv.y, 0.0, 1.0), 0.5));
   // below the reflected horizon the glass mirrors the neighbourhood, not the sky
   float skyline = smoothstep(-0.02, 0.07, Rv.y - 0.10 * vnoise(vec2((Rv.x * 5.0 + Rv.z * 7.0) + seed, cid.y * 0.3)));
-  skyR = mix(uSkyHor * vec3(0.20, 0.21, 0.20), skyR, skyline);
-  totalEmissiveRadiance += skyR * (0.05 + 0.6 * fres) * mix(0.6, 1.0, glassT) * glassM * isWall * (1.0 - uNight * 0.92);
+  skyR = mix(uSkyHor * mix(vec3(0.20, 0.21, 0.20), vec3(0.42, 0.44, 0.45), cw), skyR, skyline);
+  skyR *= 0.90 + 0.22 * skyline * vnoise(vec2(Rv.x * 4.0 + Rv.z * 3.0, Rv.y * 6.0));   // clouds
+  float reflM = glassM + glassT * below * (1.0 - glassM) * 0.7;                      // spandrels mirror too
+  vec3 reflC = skyR * mix(vec3(1.0), tintC, cw) * (mix(0.05, 0.32, cw) + 0.6 * fres) * (1.0 + 0.5 * panelJ * cw);
+  totalEmissiveRadiance += reflC * mix(0.6, 1.0, cw) * reflM * isWall * (1.0 - uNight * 0.92);
   if (uNight > 0.001) {
     float litFrac = clamp(mix(mix(0.34, 0.52, shop), 0.48, tower) * mix(1.0, 0.65, step(3.5, kind)) * uLitScale, 0.0, 0.95);
-    float lit = step(fract(rr * 3.7 + cellR * 0.3), litFrac);
+    // towers: fewer rooms lit, and whole floors tend to be lit or dark together
+    float lit = step(fract(rr * 3.7 + cellR * 0.3), litFrac * mix(1.0, 0.30 + 1.0 * hash12(vec2(cid.y, seed + 13.0)), tower));
     vec3 warm = mix(vec3(1.0, 0.70, 0.40), vec3(1.0, 0.86, 0.66), fract(rr * 5.0));
     vec3 lcol = mix(warm, vec3(0.78, 0.88, 1.0), step(0.80, fract(rr * 11.0)) * mix(0.35, 1.0, max(tower, shop)));
     float inten = 0.55 + 1.5 * fract(rr * 19.0) * fract(rr * 19.0);
@@ -598,7 +643,7 @@ const BLD_EMISSIVE = /* glsl */ `
     // shopfronts: bright display windows (some shuttered), glowing signboards
     float shut = step(0.7, hash12(vec2(floor(vWall.x / 5.8), seed + 4.0)));
     vec3 eShop = shopFront * glassM * (1.0 - shut) * vec3(1.0, 0.80, 0.58) * (0.25 + room * 1.1) * uLitScale;
-    vec3 eSign = signY * signC * (1.3 + 0.8 * signText) * step(0.3, sr);
+    vec3 eSign = signY * signC * (1.3 + 0.8 * signText) * step(0.3, sr) + bb * bbC * 1.4;
     // crown lighting on tall towers
     float cr = fract(seed * 0.618);
     vec3 crown = mix(vec3(0.45, 0.85, 1.0), mix(vec3(1.0, 0.78, 0.45), vec3(1.0), step(0.75, cr)), step(0.45, cr));
@@ -608,7 +653,7 @@ const BLD_EMISSIVE = /* glsl */ `
     // (y is only a height on walls; elsewhere it is a roof coordinate and exp() of it can overflow to NaN)
     vec3 eSpill = isWall > 0.5 ? diffuseColor.rgb * lampC * (site.g * 2.2 + site.g * site.g * 2.5) * exp(-clamp(y, 0.0, 200.0) / 9.0) : vec3(0.0);
     vec3 eRoof = diffuseColor.rgb * vec3(0.9, 0.7, 0.5) * site.g * 0.25 * (isFlat + isPitch);
-    totalEmissiveRadiance += (eWin * mix(1.35, 0.85, tower) + eShop + eSign + eCrown * 0.7 + eSpill + eRoof) * uNight;
+    totalEmissiveRadiance += (eWin * mix(1.35, 0.85, tower) + eShop + eSign + eCrown * 0.4 * step(0.5, cr) + eSpill + eRoof) * uNight;
   }
 `;
 
