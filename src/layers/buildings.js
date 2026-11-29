@@ -24,7 +24,7 @@ const WALLS = [
 ];
 // roofs: houses mostly terracotta / brown clay tile, some dark glazed tile and metal
 const ROOFS = [
-  ['#b5603e', '#c0704b', '#a3533c', '#ba6d4f', '#8c5446', '#6f6a66', '#c47f58', '#93624f', '#5d5a58', '#a65c3f', '#7c7471', '#b26a4a', '#8a4a38', '#c98a63', '#9b9790', '#7a5a4c'],
+  ['#9c5238', '#a85e42', '#8e4a36', '#a66248', '#7a4a3e', '#5f5b58', '#ad7150', '#825746', '#514e4d', '#935238', '#6c6562', '#9d5e44', '#7a4233', '#b07a58', '#878380', '#6b4f43'],
   ['#c9c7c2', '#bdbbb6', '#cfccc5', '#a9b2ba', '#b9b0a4'],
   ['#c3c4c4', '#b6b9bb', '#cdcac3', '#aab0b5'],
   ['#a9b8c4', '#c3c7cb', '#b2bec8', '#b49a8e', '#aeb4b8', '#9caebc', '#bcbfc1', '#a8aba8'],
@@ -136,10 +136,26 @@ export function buildBuildings(data, env, site) {
     }
 
     // ---- choose the roof form
-    let hip = false;
-    if (n === 4 && hRaw < 24 && (kind === 0 || (kind === 1 && area < 700) || (kind === 4 && area < 900))) {
-      hip = true;
-      for (let j = 0; j < 4; j++) { const a = en[j], b = en[(j + 1) % 4]; if (Math.abs(a[0] * b[0] + a[1] * b[1]) > 0.33) hip = false; } // near-rectangular
+    // RP = the rectangle the hipped roof sits on: the footprint itself, or (houses with 5-8 corners:
+    // L-shapes, porches, bay fronts) its oriented bounding box when the footprint nearly fills it.
+    let hip = false, RP = P, ren = en, rel = el, rcx = cx, rcz = cz;
+    if (hRaw < 24 && (kind === 0 || (kind === 1 && area < 700) || (kind === 4 && area < 900))) {
+      if (n === 4) {
+        hip = true;
+        for (let j = 0; j < 4; j++) { const a = en[j], b = en[(j + 1) % 4]; if (Math.abs(a[0] * b[0] + a[1] * b[1]) > 0.33) hip = false; } // near-rectangular
+      } else if (kind === 0 && n <= 8) {
+        const bb = obb(P);
+        if (bb && area / bb.area > 0.78 && bb.w > 4) {
+          hip = true; RP = bb.pts; rcx = bb.cx; rcz = bb.cz; ren = []; rel = [];
+          for (let j = 0; j < 4; j++) {
+            const [ax, az] = RP[j], [bx, bz] = RP[(j + 1) % 4];
+            const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz) || 1e-6;
+            let nX = dz / len, nZ = -dx / len;
+            if (nX * ((ax + bx) / 2 - rcx) + nZ * ((az + bz) / 2 - rcz) < 0) { nX = -nX; nZ = -nZ; }
+            ren.push([nX, nZ]); rel.push(len);
+          }
+        }
+      }
       if (kind === 0 && r2 < 0.10) hip = false;           // some modern flat-roofed houses
       if (kind === 1 && r2 < 0.45) hip = false;           // many shophouse rows are flat-roofed
     }
@@ -150,10 +166,10 @@ export function buildBuildings(data, env, site) {
     let rise = 0, hw = hRaw + ((seed >> 3) & 31) * 0.004; // tiny height jitter: coplanar roofs of overlapping parts
     let ax_ = 0, az_ = 0, Lg = 0, W = 0;
     if (hip) {
-      const l02 = (el[0] + el[2]) / 2, l13 = (el[1] + el[3]) / 2;
+      const l02 = (rel[0] + rel[2]) / 2, l13 = (rel[1] + rel[3]) / 2;
       const e = l02 >= l13 ? 0 : 1;
       // axis = average direction of the long edge pair
-      const d0x = P[e + 1][0] - P[e][0], d0z = P[e + 1][1] - P[e][1], d2x = P[e + 2][0] - P[(e + 3) % 4][0], d2z = P[e + 2][1] - P[(e + 3) % 4][1];
+      const d0x = RP[e + 1][0] - RP[e][0], d0z = RP[e + 1][1] - RP[e][1], d2x = RP[e + 2][0] - RP[(e + 3) % 4][0], d2z = RP[e + 2][1] - RP[(e + 3) % 4][1];
       ax_ = d0x + d2x; az_ = d0z + d2z; const al = Math.hypot(ax_, az_) || 1; ax_ /= al; az_ /= al;
       Lg = Math.max(l02, l13); W = Math.min(l02, l13);
       const pitch = kind === 0 ? 0.50 + r2 * 0.18 : 0.42;   // tan of the roof pitch (~27-34 deg)
@@ -182,14 +198,18 @@ export function buildBuildings(data, env, site) {
       const ov = kind === 0 ? 0.6 : 0.8, ye = hw - 0.05;
       const E = [];
       for (let j = 0; j < 4; j++) {
-        const a = en[(j + 3) % 4], b = en[j]; let ox = a[0] + b[0], oz = a[1] + b[1];
+        const a = ren[(j + 3) % 4], b = ren[j]; let ox = a[0] + b[0], oz = a[1] + b[1];
         const k = 1 / Math.max(0.5, 1 + a[0] * b[0] + a[1] * b[1]); ox *= k; oz *= k;
-        E.push([P[j][0] + ox * ov, P[j][1] + oz * ov]);
+        E.push([RP[j][0] + ox * ov, RP[j][1] + oz * ov]);
       }
       const half = Math.max(0, (Lg - W) / 2), yr = ye + rise;
-      const R = [[cx - ax_ * half, cz - az_ * half], [cx + ax_ * half, cz + az_ * half]];
-      const side = (p) => ((p[0] - cx) * ax_ + (p[1] - cz) * az_ >= 0 ? 1 : 0);
+      const R = [[rcx - ax_ * half, rcz - az_ * half], [rcx + ax_ * half, rcz + az_ * half]];
+      const side = (p) => ((p[0] - rcx) * ax_ + (p[1] - rcz) * az_ >= 0 ? 1 : 0);
       col = roofC;
+      // pitched faces carry what the shader needs to find the hips and the ridge: aB.z = eave length,
+      // aB.w = plan run from eave to ridge (u is centred on the eave)
+      const abKeep2 = ab[2], abKeep3 = ab[3];
+      ab[3] = Math.min(255, Math.round((W / 2 + ov) * 8));
       for (let j = 0; j < 4; j++) {
         const A = E[j], Bp = E[(j + 1) % 4];
         const ex = Bp[0] - A[0], ez = Bp[1] - A[1], elen = Math.hypot(ex, ez) || 1, ux = ex / elen, uz = ez / elen;
@@ -203,24 +223,31 @@ export function buildBuildings(data, env, site) {
         const fl = Math.hypot(fnx, fny, fnz) || 1; fnx /= fl; fny /= fl; fnz /= fl;
         // uv: u along the eave, v up the slope (metres)
         const base = B.v;
+        ab[2] = Math.min(255, Math.round(elen * 3));
         pts.forEach((p, q) => {
           const y = q < 2 ? ye : yr;
           const du = (p[0] - A[0]) * ux + (p[1] - A[1]) * uz;
           const hx = p[0] - (A[0] + ux * du), hz = p[1] - (A[1] + uz * du);
           const run = Math.hypot(hx, hz), dv = Math.hypot(run, y - ye);
-          vert(p[0], y, p[1], fnx, fny, fnz, du, dv, PITCH, rmat);
+          vert(p[0], y, p[1], fnx, fny, fnz, du - elen / 2, dv, PITCH, rmat);
         });
         triFacing(base, base + 1, base + 2, fnx, fny, fnz);
         if (pts.length === 4) triFacing(base, base + 2, base + 3, fnx, fny, fnz);
       }
+      ab[2] = abKeep2; ab[3] = abKeep3;
       // fascia board around the eaves and soffit underneath
       col = [232, 228, 220];
       let uu = 0;
+      if (RP !== P) { // bounding-box roof: close the underside over the notches of the footprint
+        const q0 = vert(RP[0][0], ye - 0.28, RP[0][1], 0, -1, 0, 0, 0, TRIM, 0), q1 = vert(RP[1][0], ye - 0.28, RP[1][1], 0, -1, 0, 0, 0, TRIM, 0);
+        const q2 = vert(RP[2][0], ye - 0.28, RP[2][1], 0, -1, 0, 0, 0, TRIM, 0), q3 = vert(RP[3][0], ye - 0.28, RP[3][1], 0, -1, 0, 0, 0, TRIM, 0);
+        triFacing(q0, q1, q2, 0, -1, 0); triFacing(q0, q2, q3, 0, -1, 0);
+      }
       for (let j = 0; j < 4; j++) {
         const A = E[j], Bp = E[(j + 1) % 4], len = Math.hypot(Bp[0] - A[0], Bp[1] - A[1]);
-        wallQuad(A[0], A[1], Bp[0], Bp[1], ye - 0.28, ye, en[j][0], en[j][1], uu, len, TRIM);
+        wallQuad(A[0], A[1], Bp[0], Bp[1], ye - 0.28, ye, ren[j][0], ren[j][1], uu, len, TRIM);
         uu += len;
-        const s0 = vert(P[j][0], ye - 0.28, P[j][1], 0, -1, 0, 0, 0, TRIM, 0), s1 = vert(P[(j + 1) % 4][0], ye - 0.28, P[(j + 1) % 4][1], 0, -1, 0, 0, 0, TRIM, 0);
+        const s0 = vert(RP[j][0], ye - 0.28, RP[j][1], 0, -1, 0, 0, 0, TRIM, 0), s1 = vert(RP[(j + 1) % 4][0], ye - 0.28, RP[(j + 1) % 4][1], 0, -1, 0, 0, 0, TRIM, 0);
         const s2 = vert(Bp[0], ye - 0.28, Bp[1], 0, -1, 0, 0, 0, TRIM, 0), s3 = vert(A[0], ye - 0.28, A[1], 0, -1, 0, 0, 0, TRIM, 0);
         triFacing(s0, s1, s2, 0, -1, 0); triFacing(s0, s2, s3, 0, -1, 0);
       }
@@ -290,6 +317,23 @@ export function buildBuildings(data, env, site) {
 }
 const _p = new THREE.Vector3();
 
+/** minimum-area oriented bounding box of a footprint, corners in ring order */
+function obb(P) {
+  let best = null;
+  for (let j = 0; j < P.length; j++) {
+    const a = P[j], b = P[(j + 1) % P.length];
+    let dx = b[0] - a[0], dz = b[1] - a[1]; const l = Math.hypot(dx, dz); if (l < 0.5) continue; dx /= l; dz /= l;
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (const p of P) { const u = p[0] * dx + p[1] * dz, v = -p[0] * dz + p[1] * dx; u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+    const area = (u1 - u0) * (v1 - v0);
+    if (!best || area < best.area) best = { area, dx, dz, u0, u1, v0, v1 };
+  }
+  if (!best) return null;
+  const { dx, dz, u0, u1, v0, v1 } = best, c = (u, v) => [u * dx - v * dz, u * dz + v * dx];
+  const [cx, cz] = c((u0 + u1) / 2, (v0 + v1) / 2);
+  return { area: best.area, w: Math.min(u1 - u0, v1 - v0), cx, cz, pts: [c(u0, v0), c(u1, v0), c(u1, v1), c(u0, v1)] };
+}
+
 // ------------------------------------------------------------------ shader
 const BLD_COLOR = /* glsl */ `
   float part = floor(vP.x + 0.5), szc = floor((vP.y + 0.5) / 4.0), rmat = floor(vP.y + 0.5) - szc * 4.0;
@@ -316,7 +360,8 @@ const BLD_COLOR = /* glsl */ `
   vec2 cid = floor(cell), cf = fract(cell), fwc = fwidth(cell);
   float fwMax = max(fwc.x, fwc.y);
   float lodW = 1.0 - smoothstep(0.22, 0.8, fwMax);     // window cells resolved
-  float lodI = 1.0 - smoothstep(0.016, 0.05, fwMax);   // interiors / fine trim resolved
+  float lodI = 1.0 - smoothstep(0.022, 0.065, fwMax);  // fine trim resolved
+  float lodR = 1.0 - smoothstep(0.05, 0.15, fwMax);    // rooms behind the glass resolved
   float cellR = hash12(cid + seed * 1.7);
   float ground = 1.0 - step(1.0, cid.y);
   vec2 w0 = vec2(0.22, 0.30), w1 = vec2(0.78, 0.80);
@@ -348,6 +393,12 @@ const BLD_COLOR = /* glsl */ `
   float frame = smoothstep(fr0.x - aa.x, fr0.x + aa.x, cf.x) * smoothstep(fr1.x + aa.x, fr1.x - aa.x, cf.x)
               * smoothstep(fr0.y - aa.y, fr0.y + aa.y, cf.y) * smoothstep(fr1.y + aa.y, fr1.y - aa.y, cf.y) - win;
   frame = max(frame, 0.0) * hasWin * lodW * (1.0 - glassT) * (1.0 - shopFront);
+  // glazing bars: a centre mullion and a transom in ordinary windows
+  vec2 wq = (cf - w0) / (w1 - w0);
+  vec2 barW = vec2(0.035 / bay, 0.035 / floorH) / (w1 - w0);
+  float bars = max(1.0 - smoothstep(barW.x, barW.x + aa.x * 2.0, abs(wq.x - 0.5)), 1.0 - smoothstep(barW.y, barW.y + aa.y * 2.0, abs(wq.y - 0.68)));
+  bars *= lodI * (1.0 - glassT) * (1.0 - shopFront) * (1.0 - ind);
+  glassM *= 1.0 - bars;
 
   vec3 wc = base;
   // large-scale paint fade and grime
@@ -384,7 +435,7 @@ const BLD_COLOR = /* glsl */ `
   // ---- interior mapping behind the glass
   vec3 room = vec3(0.0); float roomLight = 0.0;
   float rr = hash12(cid * 2.17 + seed * 1.3);
-  if (lodI > 0.0 && glassM > 0.001) {
+  if (lodR > 0.0 && glassM > 0.001) {
     vec3 T = vec3(-N.z, 0.0, N.x);
     vec3 d = vec3(dot(Vd, T), Vd.y, -dot(Vd, N));
     d = sign(d + 1e-6) * max(abs(d), vec3(1e-4));
@@ -402,18 +453,36 @@ const BLD_COLOR = /* glsl */ `
     room = mix(room, vec3(0.16, 0.13, 0.11), furn);
     float art = step(tv.z - 1e-3, tm) * step(abs(hp.y / floorH - 0.6), 0.1) * step(abs(hp.x / bay - 0.5), 0.12) * step(0.5, fract(rr * 13.0));
     room = mix(room, vec3(0.5, 0.35, 0.25), art);
-    room *= mix(1.0, 0.5, clamp(hp.z / dim.z, 0.0, 1.0));
-    roomLight = mix(0.55, 1.0, smoothstep(0.0, floorH, hp.y)); // ceiling lights
+    room *= mix(1.0, 0.42, clamp(hp.z / dim.z, 0.0, 1.0));
+    roomLight = mix(0.40, 1.0, smoothstep(0.0, floorH, hp.y)); // light falls off towards the floor
+    // a ceiling fitting: hot spot on the ceiling, visible when looking up into the room
+    float lampD = length(hp.xz - vec2(bay * 0.5, dim.z * 0.45));
+    roomLight += step(tv.y - 1e-3, tm) * step(0.0, d.y) * 2.5 * (1.0 - smoothstep(0.15, 0.55, lampD));
     // curtains / blinds drawn in some rooms
     float curtain = step(0.62, fract(rr * 17.0)) * step(cf.y, w0.y + (w1.y - w0.y) * (0.35 + 0.6 * fract(rr * 23.0)));
     room = mix(room, mix(vec3(0.85, 0.78, 0.62), vec3(0.55, 0.62, 0.70), step(0.5, fract(rr * 29.0))), curtain * (1.0 - glassT * 0.5));
   }
   float roomAvg = 0.42;
-  room = mix(vec3(roomAvg * 0.75), room, lodI);
+  room = mix(vec3(roomAvg * 0.75), room, lodR);
 
   vec3 glassTint = mix(vec3(0.020, 0.030, 0.040), vec3(0.025, 0.055, 0.065), glassT);
-  vec3 glassCol = glassTint + room * 0.08;
+  vec3 glassCol = glassTint + room * 0.26;
+  // houses: string course between storeys, downpipes, wall-mounted AC condensers under the windows
+  float strC = house * below * step(0.5, cid.y) * (1.0 - smoothstep(0.0, 0.045 + fwc.y, cf.y));
+  wc = mix(wc, wc * 1.09 + 0.02, strC * lodW);
+  wc *= 1.0 - 0.10 * house * below * step(0.5, cid.y) * lodI * smoothstep(0.16, 0.045, cf.y) * step(0.045, cf.y);
+  float pipe = (house + shop) * step(hash12(vec2(cid.x, seed + 9.0)), 0.3) * (1.0 - smoothstep(0.035, 0.05 + fwc.x * bay, abs(cf.x * bay - 0.09))) * isWall * step(y, bh);
+  wc = mix(wc, wc * 0.78, pipe * lodI);
+  vec2 acq = vec2(cf.x * bay - 0.52, cf.y * floorH - 0.50);
+  float acOn = (house + shop + tower * (1.0 - glassT)) * step(0.5, cid.y) * step(hash12(cid * 1.31 + seed * 0.9), 0.36) * below * (1.0 - blank) * lodI;
+  float acBox = acOn * step(abs(acq.x), 0.40) * step(abs(acq.y), 0.28);
+  float acShadow = acOn * step(abs(acq.x - 0.05), 0.40) * step(abs(acq.y + 0.16), 0.28);
+  float acFan = acBox * (1.0 - smoothstep(0.19, 0.22, length(acq - vec2(0.10, 0.0))));
+  wc = mix(wc, wc * 0.70, acShadow * 0.8);
+  wc = mix(wc, vec3(0.74, 0.74, 0.72) * (0.9 + 0.1 * step(0.5, fract(acq.y * 14.0))), acBox);
+  wc = mix(wc, vec3(0.12, 0.12, 0.13), acFan);
   wc = mix(wc, wc * 1.15 + 0.03, frame);                  // light window frames
+  wc = mix(wc, mix(base * 1.15 + 0.03, vec3(0.10, 0.10, 0.11), step(0.6, style)), bars * opening);
   wc = mix(wc, vec3(0.55, 0.56, 0.57) * (0.85 + 0.15 * step(0.5, fract(cf.y * 14.0))), garage * opening); // roller door ribs
   wc = mix(wc, vec3(0.32, 0.22, 0.14), doorM * opening * (1.0 - garage));   // timber door
   wc = mix(wc, glassCol, glassM);
@@ -429,6 +498,8 @@ const BLD_COLOR = /* glsl */ `
   float rlodF = 1.0 - smoothstep(0.04, 0.16, rf);   // tiles
   float rlodM = 1.0 - smoothstep(0.3, 1.4, rf);     // roof furniture
   vec3 rc = base;
+  // fired clay under a tropical sun is a muted orange-brown, not signal orange
+  if (rmat < 0.5) rc = mix(vec3(dot(rc, vec3(0.3, 0.55, 0.15))), rc, 0.74) * 0.80;
   // clay tiles: courses up the slope, S-profile across, per-tile colour jitter, weathering at the eaves
   float course = fract(ru.y / 0.33);
   float tileX = ru.x / 0.27 + step(0.5, fract(ru.y / 0.66)) * 0.5;
@@ -443,7 +514,7 @@ const BLD_COLOR = /* glsl */ `
   float rib = 0.5 + 0.5 * sin(ru.x * 6.2832 / 0.2);
   vec3 metalC = rc * (0.88 + 0.12 * rib * rlodF) * (0.92 + 0.12 * vnoise(ru * vec2(0.05, 0.5) + seed));
   metalC *= 1.0 - 0.12 * smoothstep(0.6, 0.9, vnoise(ru * 0.15 + seed)) ; // rust / dirt patches
-  float seam = (1.0 - smoothstep(0.0, 0.03 + rf, abs(fract(ru.x / 1.0) - 0.5) * 1.0 - 0.47)) ;
+  float seam = 0.0;
   // concrete flat roof: waterproofing patches, ponding stains, joints
   vec3 concC = rc * (0.88 + 0.16 * vnoise(ru * 0.35 + seed)) * (1.0 - 0.12 * smoothstep(0.55, 0.8, vnoise(ru * 0.09 + seed * 3.0)));
   vec2 jt = abs(fract(ru / 6.0) - 0.5) * 6.0;
@@ -477,7 +548,25 @@ const BLD_COLOR = /* glsl */ `
   // metal flat roofs get translucent skylight strips
   float sky = step(0.5, hash12(vec2(floor(ru.x / 7.0), seed))) * step(abs(fract(ru.x / 7.0) - 0.5), 0.07) * (ind + shed);
   metalC = mix(metalC, vec3(0.62, 0.66, 0.68), sky * rlodM * 0.8);
+  // dirt washing down the slope
+  tileC *= 1.0 - 0.14 * smoothstep(0.45, 0.85, vnoise(vec2(ru.x * 1.7, ru.y * 0.12) + seed * 2.3));
   vec3 roofCol = rmat < 0.5 ? mix(tileFar, tileC, rlodF) : rmat < 1.5 ? metalC : concC;
+  // pitched roofs: ridge and hip cappings, a shadowed eave course
+  if (isPitch > 0.5) {
+    float eLen = bh / 3.0, runMax = seed2 / 8.0, cosT = clamp(N.y, 0.3, 1.0);
+    float run = ru.y * cosT;
+    float hipD = (eLen * 0.5 - abs(ru.x) - run) * 0.7071;
+    float ridgeD = (runMax - run) / cosT;
+    float capD = min(hipD, ridgeD);
+    float cap = 1.0 - smoothstep(0.14 - rf, 0.14 + rf + 0.01, capD);
+    float capSh = (1.0 - smoothstep(0.14, 0.36, capD)) * (1.0 - cap);
+    float capLod = 1.0 - smoothstep(0.25, 1.1, rf);
+    float capSeg = 0.80 + 0.20 * smoothstep(0.0, 0.3, fract((hipD < ridgeD ? ru.y * 1.25 : ru.x) / 0.38));
+    vec3 capC = (rmat < 0.5 ? rc * 0.90 : rc * 1.06) * mix(0.93, capSeg, rlodF);
+    roofCol = mix(roofCol, roofCol * 0.70, capSh * capLod * step(rmat, 0.5));
+    roofCol = mix(roofCol, capC, cap * capLod);
+    roofCol *= 1.0 - 0.28 * (1.0 - smoothstep(0.0, 0.12 + rf, ru.y)) * capLod;
+  }
   roofCol *= 1.0 - 0.10 * smoothstep(0.6, 0.9, vnoise(ru * 0.04 + seed)); // large-scale weathering
 
   // ================= plant rooms: louvres
@@ -492,6 +581,9 @@ const BLD_EMISSIVE = /* glsl */ `
   float fres = 0.04 + 0.96 * pow(1.0 - max(dot(-Vd, N), 0.0), 5.0);
   vec3 Rv = reflect(Vd, N);
   vec3 skyR = mix(uSkyHor, uSkyTop, pow(clamp(Rv.y, 0.0, 1.0), 0.5));
+  // below the reflected horizon the glass mirrors the neighbourhood, not the sky
+  float skyline = smoothstep(-0.02, 0.07, Rv.y - 0.10 * vnoise(vec2(atan(Rv.z, Rv.x) * 9.0 + seed, cid.y * 0.3)));
+  skyR = mix(uSkyHor * vec3(0.20, 0.21, 0.20), skyR, skyline);
   totalEmissiveRadiance += skyR * (0.05 + 0.6 * fres) * mix(0.6, 1.0, glassT) * glassM * isWall * (1.0 - uNight * 0.92);
   if (uNight > 0.001) {
     float litFrac = clamp(mix(mix(0.34, 0.52, shop), 0.48, tower) * mix(1.0, 0.65, step(3.5, kind)) * uLitScale, 0.0, 0.95);
@@ -499,10 +591,10 @@ const BLD_EMISSIVE = /* glsl */ `
     vec3 warm = mix(vec3(1.0, 0.70, 0.40), vec3(1.0, 0.86, 0.66), fract(rr * 5.0));
     vec3 lcol = mix(warm, vec3(0.78, 0.88, 1.0), step(0.80, fract(rr * 11.0)) * mix(0.35, 1.0, max(tower, shop)));
     float inten = 0.55 + 1.5 * fract(rr * 19.0) * fract(rr * 19.0);
-    vec3 eNear = room * roomLight * lcol * lit * inten * 1.6;
+    vec3 eNear = room * roomLight * lcol * lit * inten * 1.25;
     vec3 eFar = lcol * litFrac * (0.35 + 0.4 * lodW) * 0.55;
-    vec3 eWin = mix(eFar * winArea, eNear * glassM, lodI) * hasWin;
-    eWin = mix(eWin, lcol * lit * inten * 0.9 * win * hasWin, lodW * (1.0 - lodI) * (1.0 - shopFront) );
+    vec3 eWin = mix(eFar * winArea, eNear * glassM, lodR) * hasWin;
+    eWin = mix(eWin, lcol * lit * inten * 0.62 * win * hasWin, lodW * (1.0 - lodR) * (1.0 - shopFront) );
     // shopfronts: bright display windows (some shuttered), glowing signboards
     float shut = step(0.7, hash12(vec2(floor(vWall.x / 5.8), seed + 4.0)));
     vec3 eShop = shopFront * glassM * (1.0 - shut) * vec3(1.0, 0.80, 0.58) * (0.25 + room * 1.1) * uLitScale;
