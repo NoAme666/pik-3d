@@ -1,4 +1,4 @@
-# 移交提示词：PIK Command Center 三维底座 · 写实精细化
+﻿# 移交提示词：PIK Command Center 三维底座 · 写实精细化
 
 你接手的是 `pik-3d/` 这个项目：印尼雅加达 Pantai Indah Kapuk（PIK 1 / Golf Island / Riverwalk Island / PIK 2）的 Three.js 三维场景，用作 PIK 指挥中心大屏的三维底座。基础版已经能跑，你的任务是把它做到写实、精细。先读 `README.md`，再读本文。
 
@@ -19,7 +19,7 @@
 
 - 能运行：`npm install && npm run dev`（端口 5273），`npm run build` 通过。在 RTX 5080、约 1170×900 窗口下约 180 fps。
 - 已有：104,342 栋拉伸建筑（平屋顶盒子 + 程序化窗格立面）、道路带状网格（车流、路灯光斑）、海面与内陆水体着色器、用地分色、实例化树冠、程序化天空、24 小时光照、Bloom、HUD、29 个地标、`window.PIK` 业务接口。
-- 数据：`public/data/scene.bin` + `scene.json` 已生成。原始 OSM 在 `raw/`（不入库，可用 `npm run data:fetch` 重拉；Overpass 主站当时一直 502，可用镜像是 `overpass.openstreetmap.fr`，已排在首位）。
+- 数据：`public/data/scene.bin` + `scene.json` 已生成。原始 OSM 在 `raw/`（已入库，也可用 `npm run data:fetch` 重拉；Overpass 主站当时一直 502，可用镜像是 `overpass.openstreetmap.fr`，已排在首位）。
 - 进行到一半：`src/sitemap.js` 已写好但**还没有接入**任何地方，也没有运行过，接入时要当作未经验证的代码对待。其余文件都是可运行状态。
 
 ## 业主不满意的地方，我的判断
